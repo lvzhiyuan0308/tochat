@@ -13,6 +13,7 @@ import { DEFAULT_OPENAI_MODEL, modelFromSaved, prepareDSH, prepareModel, publicM
 import { dshModels } from './dsh.js';
 import { createFileSaver } from './save-file.js';
 import { imageMime } from './file-preview.js';
+import { loadBootstrap } from './bootstrap.js';
 const root=fileURLToPath(new URL('../../',import.meta.url));
 const data=path.resolve(process.env.TOCHAT_DATA||path.join(root,'data/windows'));
 mkdirSync(data,{recursive:true});mkdirSync(path.join(data,'downloads'),{recursive:true});mkdirSync(path.join(data,'uploads'),{recursive:true});
@@ -52,7 +53,7 @@ function modelSettings(){
     hasLocalDSHKey:existsSync(managedKey)};
 }
 function saveConfig(next){writeFileSync(configPath+'.tmp',JSON.stringify(next,null,2));renameSync(configPath+'.tmp',configPath);Object.assign(config,next);}
-const bootstrap=JSON.parse(readFileSync(path.join(root,'shared/bootstrap.json'),'utf8'));
+const bootstrap=loadBootstrap(root,data);
 let engine;
 try{engine=new Engine(new ToxNode({profile:path.join(data,'identity.tox'),password:profileKey(path.join(data,'identity.key')),name,udp:process.env.TOCHAT_TCP_ONLY!=='1'}),new Store(path.join(data,'history.sqlite')),{name,downloads:path.join(data,'downloads'),llm,dsh,bootstrap,autoAcceptFiles:true});}
 catch(e){console.error('ToChat 启动失败：'+e.message);console.error('首次运行请先执行 npm run build:native。');process.exit(1);}

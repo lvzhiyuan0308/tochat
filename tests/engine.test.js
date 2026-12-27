@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Store } from '../shared/storage.js';
@@ -8,6 +8,36 @@ import { Engine } from '../desktop/src/engine.js';
 import { envelope } from '../protocol/envelope.js';
 const peer='A'.repeat(64);
 class FakeNode {constructor(){this.sent=[];}call(c){if(c.op==='info')return {address:'id',connection:2,friends:[{peer,name:'Friend',connection:0}]};if(c.op==='send')this.sent.push(JSON.parse(c.data));return {ok:true};}poll(){return [];}close(){}}
+test('a dropped peer triggers a throttled bootstrap even while the node stays online',()=>{
+  const node=new FakeNode(),attempts=[];
+  const call=node.call.bind(node);
+  node.call=c=>{if(c.op==='bootstrap')attempts.push(c);return call(c);};
+  const relay={host:'relay.example',key:'B'.repeat(64),port:33445,tcpPorts:[443,3389]};
+  const engine=new Engine(node,new Store(':memory:'),{name:'Test',downloads:'.',bootstrap:[relay,relay]});
+  try{
+    assert.deepEqual(attempts.filter(c=>c.tcp).map(c=>c.port),[443]);
+    engine.event({type:'connection',peer,connection:1});
+    engine.event({type:'connection',peer,connection:0});
+    assert.equal(engine.info.connection,2);
+    engine.nextBootstrap=0;
+    engine.tick();
+    assert.equal(attempts.filter(c=>c.tcp).length,1);
+    engine.peerOfflineAt.set(peer,engine.peerOfflineAt.get(peer)-21000);
+    engine.tick();
+    assert.deepEqual(attempts.filter(c=>c.tcp).map(c=>c.port),[443,443]);
+    engine.tick();
+    assert.equal(attempts.filter(c=>c.tcp).length,2);
+    assert.equal(engine.action({op:'retryNetwork'}).skipped,true);
+    engine.nextBootstrap=0;
+    engine.tick();
+    assert.deepEqual(attempts.filter(c=>c.tcp).map(c=>c.port),[443,443,3389]);
+    engine.event({type:'connection',peer,connection:2});
+    const events=engine.action({op:'networkDiagnostics'}).events;
+    assert.equal(events[0].peer,peer.slice(-8));
+    assert.match(events[0].detail,/离线 21 秒/);
+    assert.ok(events.some(e=>e.event==='引导'&&e.detail.includes('联系人断线')));
+  }finally{engine.close();}
+});
 test('changing model configuration updates local status and announces capabilities to online peers',()=>{
   const node=new FakeNode();const engine=new Engine(node,new Store(':memory:'),{name:'Test',downloads:'.'});
   engine.connections.set(peer,2);
@@ -42,4 +72,38 @@ test('failed transfer records may be hidden and restored without deleting source
   s.run('INSERT INTO transfers(id,peer,number,name,size,inbound,status,path) VALUES(?,?,?,?,?,?,?,?)','file',peer,0,'keep.bin',5,1,'interrupted','keep.bin');
   e.action({op:'hideTransfer',peer,id:'file'});assert.equal(e.snapshot(peer).transfers.length,0);assert.equal(s.get('SELECT path FROM transfers').path,'keep.bin');e.action({op:'restoreTransfer',peer,id:'file'});assert.equal(e.snapshot(peer).transfers.length,1);
   s.run("UPDATE transfers SET status='transferring'");assert.throws(()=>e.action({op:'hideTransfer',peer,id:'file'}));assert.throws(()=>e.action({op:'restoreTransfer',peer:'other',id:'file'}));e.close();
+});
+test('removing a contact clears its local data and ignores late events',()=>{
+  const node=new FakeNode();const store=new Store(':memory:');const engine=new Engine(node,store,{name:'Test',downloads:'.'});
+  engine.action({op:'chat',peer,text:'hi'});
+  const call=node.call.bind(node);let removed=false;
+  node.call=c=>{if(c.op==='remove'){removed=true;return {ok:true};}if(c.op==='info'&&removed)return {address:'id',connection:2,friends:[]};return call(c);};
+  engine.action({op:'removePeer',peer});
+  engine.event({type:'connection',peer,connection:2});engine.event({type:'name',peer,name:'Ghost'});engine.queue(peer,envelope('chat',{text:'late'}));
+  for(const table of ['peers','messages','outbox'])assert.equal(store.get(`SELECT COUNT(*) AS n FROM ${table}`).n,0);
+  assert.equal(engine.connections.has(peer),false);
+  assert.ok(removed);engine.close();
+});
+test('removing a contact preserves downloads by default and only deletes app-owned copies',()=>{
+  const root=mkdtempSync(path.join(tmpdir(),'tochat-remove-'));
+  const downloads=path.join(root,'downloads'),uploads=path.join(root,'uploads');
+  mkdirSync(downloads);mkdirSync(uploads);
+  try{
+    for(const files of [false,true]){
+      const node=new FakeNode();
+      const info=node.call({op:'info'}),call=node.call.bind(node);
+      node.call=c=>{if(c.op==='remove')info.friends=[];return c.op==='info'?info:call(c);};
+      const store=new Store(':memory:'),engine=new Engine(node,store,{name:'Test',downloads});
+      try{
+        const saved=path.join(downloads,'received'),copy=path.join(uploads,'upload'),outside=path.join(root,'original');
+        for(const [i,file,inbound] of [[0,saved,1],[1,copy,0],[2,outside,1]]){
+          writeFileSync(file,'x');
+          store.run("INSERT INTO transfers(id,peer,number,name,size,inbound,status,path) VALUES(?,?,?,?,?,?,'complete',?)",
+            String(i),peer,i,'test',1,inbound,file);
+        }
+        assert.deepEqual(engine.action({op:'removePeer',peer,files}),{ok:true,failed:0});
+        assert.equal(existsSync(saved),!files);assert.equal(existsSync(copy),false);assert.ok(existsSync(outside));
+      }finally{engine.close();}
+    }
+  }finally{rmSync(root,{recursive:true,force:true});}
 });

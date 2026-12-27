@@ -18,14 +18,17 @@ class MainActivity : Activity() {
     private var filePeer=""
     private var exportPath=""
     private var picking=false
+    private var cameraRequest: PermissionRequest?=null
     private val io=Executors.newSingleThreadExecutor()
     private val prefs by lazy {getSharedPreferences("tochat",MODE_PRIVATE)}
     private fun service(){val intent=Intent(this,ToxService::class.java);if(prefs.getBoolean("realtime",true))startForegroundService(intent)else startService(intent)}
     override fun onCreate(savedInstanceState: Bundle?){
-        super.onCreate(savedInstanceState);window.statusBarColor=android.graphics.Color.rgb(234,240,248);window.navigationBarColor=android.graphics.Color.rgb(234,240,248)
+        super.onCreate(savedInstanceState);val bar=android.graphics.Color.rgb(42,111,168);window.statusBarColor=bar;window.navigationBarColor=android.graphics.Color.WHITE
+        @Suppress("DEPRECATION")
+        run { window.decorView.systemUiVisibility=window.decorView.systemUiVisibility or android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR }
         if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),20)
         web=WebView(this);val container=FrameLayout(this);container.addView(web,FrameLayout.LayoutParams(-1,-1));setContentView(container)
-        if(Build.VERSION.SDK_INT>=35)container.setOnApplyWindowInsetsListener {view,insets->val bars=insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime());view.setPadding(bars.left,bars.top,bars.right,bars.bottom);insets}
+        if(Build.VERSION.SDK_INT>=35)container.setOnApplyWindowInsetsListener {view,insets->val bars=insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime());view.setPadding(bars.left,bars.top,bars.right,bars.bottom);view.background=android.graphics.drawable.LayerDrawable(arrayOf(android.graphics.drawable.ColorDrawable(bar),android.graphics.drawable.ColorDrawable(android.graphics.Color.WHITE))).apply{setLayerInset(1,0,bars.top,0,0)};insets}
         web.settings.javaScriptEnabled=true;web.settings.domStorageEnabled=false;web.settings.allowFileAccess=false;web.settings.allowContentAccess=false;web.settings.mixedContentMode=WebSettings.MIXED_CONTENT_NEVER_ALLOW
         web.addJavascriptInterface(Bridge(),"ToChat")
         web.webViewClient=object:WebViewClient(){
@@ -42,15 +45,38 @@ class MainActivity : Activity() {
             override fun shouldOverrideUrlLoading(view:WebView,request:WebResourceRequest)=true
             override fun onPageFinished(view:WebView,url:String){handleToxLink(intent)}
         }
-        web.webChromeClient=object:WebChromeClient(){override fun onShowFileChooser(view:WebView,callback:ValueCallback<Array<Uri>>,params:FileChooserParams):Boolean {chooser?.onReceiveValue(null);chooser=callback;picking=true;try{startActivityForResult(Intent(Intent.ACTION_GET_CONTENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE),11)}catch(_:Exception){picking=false;chooser=null;callback.onReceiveValue(null)};return true}}
+        web.webChromeClient=object:WebChromeClient(){
+            // Camera only, and only for the app's own page, for QR scanning.
+            override fun onPermissionRequest(request:PermissionRequest){runOnUiThread {
+                val origin=request.origin
+                if(isDestroyed||origin.scheme!="https"||origin.host!="tochat.local"||
+                    origin.port !in listOf(-1,443)||!request.resources.contentEquals(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE))){
+                    request.deny()
+                }else if(checkSelfPermission(android.Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED){
+                    request.grant(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE))
+                }else if(cameraRequest!=null){
+                    request.deny()
+                }else{
+                    cameraRequest=request
+                    requestPermissions(arrayOf(android.Manifest.permission.CAMERA),21)
+                }
+            }}
+            override fun onPermissionRequestCanceled(request:PermissionRequest){if(cameraRequest==request)cameraRequest=null}
+            override fun onShowFileChooser(view:WebView,callback:ValueCallback<Array<Uri>>,params:FileChooserParams):Boolean {chooser?.onReceiveValue(null);chooser=callback;picking=true;try{startActivityForResult(Intent(Intent.ACTION_GET_CONTENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE),11)}catch(_:Exception){picking=false;chooser=null;callback.onReceiveValue(null)};return true}}
         web.loadUrl("https://tochat.local/")
+    }
+    override fun onRequestPermissionsResult(requestCode:Int,permissions:Array<out String>,grantResults:IntArray){
+        super.onRequestPermissionsResult(requestCode,permissions,grantResults)
+        if(requestCode!=21)return
+        val request=cameraRequest ?: return;cameraRequest=null
+        if(grantResults.firstOrNull()==PackageManager.PERMISSION_GRANTED)request.grant(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE))else request.deny()
     }
     override fun onStart(){super.onStart();service()}
     override fun onStop(){super.onStop();if(!picking&&!prefs.getBoolean("realtime",true))stopService(Intent(this,ToxService::class.java))}
-    override fun onDestroy(){chooser?.onReceiveValue(null);web.removeJavascriptInterface("ToChat");web.destroy();io.shutdown();super.onDestroy()}
+    override fun onDestroy(){cameraRequest?.deny();cameraRequest=null;chooser?.onReceiveValue(null);web.removeJavascriptInterface("ToChat");web.destroy();io.shutdown();super.onDestroy()}
     override fun onNewIntent(intent:Intent){super.onNewIntent(intent);setIntent(intent);handleToxLink(intent)}
     @Deprecated("Platform back navigation")
-    override fun onBackPressed(){web.evaluateJavascript("(function(){var d=document.querySelector('dialog[open]');if(d){d.close();return true;}var w=document.querySelector('.workspace');if(w.classList.contains('selected')){w.classList.remove('selected');return true;}return false;})()") {handled->if(handled!="true")finish()}}
+    override fun onBackPressed(){web.evaluateJavascript("window.tochatBack ? window.tochatBack() : false") {handled->if(handled!="true")finish()}}
     private fun handleToxLink(intent:Intent?){val address=intent?.data?.takeIf{it.scheme=="tox"}?.toString()?:return;web.evaluateJavascript("document.getElementById('tox-address').value="+JSONObject.quote(address)+";document.getElementById('add-dialog').showModal();",null);intent.data=null}
     @Deprecated("Platform activity result")
     override fun onActivityResult(request:Int,result:Int,data:Intent?){super.onActivityResult(request,result,data);picking=false
@@ -74,7 +100,7 @@ class MainActivity : Activity() {
                 "pickFile"->{filePeer=c.getString("peer");runOnUiThread{picking=true;startActivityForResult(Intent(Intent.ACTION_GET_CONTENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE),12)};return "{\"ok\":true}"}
                 "saveFile"->{val t=(ToxService.runtime?:error("节点未启动")).request(JSONObject(c.toString()).put("op","filePath"));exportPath=t.getString("path");runOnUiThread{picking=true;startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/octet-stream").addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE,t.getString("name")),13)};return "{\"ok\":true}"}
             }
-            check(c.getString("op") in listOf("snapshot","add","accept","reject","name","chat","agent.request","cancelAI","acceptFile","cancelFile","retryFile","hideTransfer","restoreTransfer")){"Unknown UI operation"}
+            check(c.getString("op") in listOf("snapshot","add","accept","reject","name","chat","agent.request","cancelAI","acceptFile","cancelFile","retryFile","hideTransfer","restoreTransfer","clearHistory","deleteItems","setAlias","removePeer","networkDiagnostics","retryNetwork","setBootstrap")){"Unknown UI operation"}
             return (ToxService.runtime?:error("正在启动节点，请稍候")).request(c).toString()
         }catch(e:Exception){return JSONObject().put("error",e.cause?.message?:e.message?:"节点错误").toString()}}
     }

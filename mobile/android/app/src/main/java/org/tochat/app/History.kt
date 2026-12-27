@@ -4,9 +4,13 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import org.json.JSONArray
 import org.json.JSONObject
-class History(context: Context) : SQLiteOpenHelper(context, "history.sqlite", null, 4) {
+class History(context: Context) : SQLiteOpenHelper(context, "history.sqlite", null, 5) {
     init { setWriteAheadLoggingEnabled(true) }
     override fun onConfigure(db: SQLiteDatabase) { db.execSQL("PRAGMA synchronous=FULL") }
+    override fun onOpen(db: SQLiteDatabase) {
+        super.onOpen(db)
+        db.execSQL("CREATE TABLE IF NOT EXISTS network_events(id INTEGER PRIMARY KEY,time INTEGER NOT NULL,event TEXT NOT NULL,peer TEXT NOT NULL,detail TEXT NOT NULL)")
+    }
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE peers(peer TEXT PRIMARY KEY,name TEXT NOT NULL DEFAULT '',capabilities TEXT NOT NULL DEFAULT '[]',allow_ai INTEGER NOT NULL DEFAULT 0)")
         db.execSQL("CREATE TABLE requests(peer TEXT PRIMARY KEY,message TEXT NOT NULL)")
@@ -18,6 +22,7 @@ class History(context: Context) : SQLiteOpenHelper(context, "history.sqlite", nu
         upgradeV2(db)
         upgradeV3(db)
         upgradeV4(db)
+        upgradeV5(db)
     }
     private fun upgradeV2(db: SQLiteDatabase) {
         db.execSQL("ALTER TABLE peers ADD COLUMN ai_session TEXT NOT NULL DEFAULT 'legacy'")
@@ -33,10 +38,14 @@ class History(context: Context) : SQLiteOpenHelper(context, "history.sqlite", nu
         db.execSQL("ALTER TABLE transfers ADD COLUMN source_stamp TEXT NOT NULL DEFAULT ''")
         db.execSQL("ALTER TABLE transfers ADD COLUMN resume_offset INTEGER NOT NULL DEFAULT 0")
     }
+    private fun upgradeV5(db: SQLiteDatabase) {
+        db.execSQL("ALTER TABLE peers ADD COLUMN alias TEXT NOT NULL DEFAULT ''")
+    }
     override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
         if(old<2)upgradeV2(db)
         if(old<3)upgradeV3(db)
         if(old<4)upgradeV4(db)
+        if(old<5)upgradeV5(db)
     }
     fun run(sql: String, vararg args: Any?) { writableDatabase.execSQL(sql, args) }
     fun rows(sql: String, vararg args: Any?): List<JSONObject> {

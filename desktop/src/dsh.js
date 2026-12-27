@@ -63,7 +63,7 @@ export function parseAttachmentRequest(text) {
   const match = /^\/file\s+(\S+)\s+([\s\S]+)$/.exec(text.trim());
   if (!match) throw new Error('用法：/file 附件编号 问题');
   const codes = [...new Set(match[1].split(',').map(s=>s.toUpperCase()))];
-  if (codes.length > 3 || codes.some(s=>s!=='最近' && !/^A[0-9A-F]{12}$/.test(s))) {
+  if (codes.length > 3 || codes.some(s=>s!=='最近' && !/^[AF][0-9A-F]{12}$/.test(s))) {
     throw new Error('请引用 1–3 个附件编号，或使用 /file 最近 问题');
   }
   return { prompt:match[2], codes };
@@ -80,7 +80,7 @@ export function lookupFiles(store, peer, codes, resetAt) {
   }
   return codes.map(code=>{
     const rows = store.all(`SELECT * FROM transfers WHERE peer=? AND inbound=1 AND status='complete'
-      AND upper(substr(replace(id,'-',''),1,12))=? LIMIT 2`, peer, code.slice(1));
+      AND upper(substr(${code[0]==='F'?'file_id':"replace(id,'-','')"},1,12))=? LIMIT 2`, peer, code.slice(1));
     if (rows.length !== 1) throw new Error('附件 '+code+' 不存在或尚未接收完成');
     return rows[0];
   });

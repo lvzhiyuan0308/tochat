@@ -21,6 +21,6 @@
 
 Android compile/target SDK 35，最低 SDK 26。Debug 包签名使用标准 Android debug keystore；正式发布要另配生产签名。
 
-库固定：c-toxcore v0.2.23 = `d9ca3c577e5abd4303d180eb5270167b4133ea4c`；libsodium-cmake `9b2848dfc1b917a9410f0de9d81059b26cbfaa8d`；libsodium `93a7d0d41fe2e32409b5d00386946f491750b7de`（1.0.20）；nlohmann JSON 3.11.3，SHA256 `9BEA4C8066EF4A1C206B2BE5A36302F8926F7FDC6087AF5D20B417D0CF103EA6`。
+库固定：c-toxcore v0.2.25 = `add0d93817cf76479aa84bfa323c9a96f1c22704`；libsodium-cmake `9b2848dfc1b917a9410f0de9d81059b26cbfaa8d`；libsodium `93a7d0d41fe2e32409b5d00386946f491750b7de`（1.0.20）；nlohmann JSON 3.11.3，SHA256 `9BEA4C8066EF4A1C206B2BE5A36302F8926F7FDC6087AF5D20B417D0CF103EA6`。
 
 不要把工具链或 `data/` 加入 Git。Windows 便携包自带 Node/native DLL；Android 包自带 native SO 和 UI。

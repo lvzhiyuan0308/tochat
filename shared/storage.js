@@ -12,6 +12,7 @@ export class Store {
       CREATE TABLE IF NOT EXISTS transfers(id TEXT PRIMARY KEY,peer TEXT NOT NULL,number INTEGER NOT NULL,name TEXT NOT NULL,size INTEGER NOT NULL,done INTEGER NOT NULL DEFAULT 0,inbound INTEGER NOT NULL,status TEXT NOT NULL,path TEXT NOT NULL DEFAULT '');
       CREATE TABLE IF NOT EXISTS ai_memory(peer TEXT NOT NULL,session TEXT NOT NULL,summary TEXT NOT NULL,last_row INTEGER NOT NULL,PRIMARY KEY(peer,session));
       CREATE TABLE IF NOT EXISTS ai_cancelled(peer TEXT NOT NULL,stream TEXT NOT NULL,PRIMARY KEY(peer,stream));
+      CREATE TABLE IF NOT EXISTS network_events(id INTEGER PRIMARY KEY,time INTEGER NOT NULL,event TEXT NOT NULL,peer TEXT NOT NULL,detail TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS dsh_sessions(peer TEXT NOT NULL, local_session TEXT NOT NULL, profile TEXT NOT NULL,
         remote_session TEXT NOT NULL, reset_at INTEGER NOT NULL, PRIMARY KEY(peer,local_session,profile));`);
     const add=(table,column,type)=>{if(!this.all(`PRAGMA table_info(${table})`).some(c=>c.name===column))this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);};

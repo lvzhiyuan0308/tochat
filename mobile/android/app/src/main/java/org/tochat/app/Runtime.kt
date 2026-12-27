@@ -1,5 +1,6 @@
 package org.tochat.app
 import android.content.Context
+import android.os.SystemClock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -16,7 +17,18 @@ class Runtime(private val context: Context) {
     private val connections=mutableMapOf<String,Int>()
     private val errors=mutableListOf<JSONObject>()
     private val fragments=Reassembler()
-    private var lastBootstrap=0L
+    private val bootstrapDelays=listOf(10000L,20000L,40000L,60000L)
+    private val transport=listOf("离线","TCP 中继","UDP")
+    private val publicNodes by lazy {
+        JSONArray(context.assets.open("bootstrap.json").bufferedReader().use { it.readText() })
+    }
+    private var customNodes=JSONArray()
+    private var bootstrapRound=0
+    private var lastBootstrap=-5000L
+    private var nextBootstrap=Long.MAX_VALUE
+    private var nodeOfflineAt: Long?=null
+    private val peerOfflineAt=mutableMapOf<String,Long>()
+    private var pendingBootstrap: String?=null
     private val prefs=context.getSharedPreferences("tochat",Context.MODE_PRIVATE)
     init {
         executor.execute {
@@ -25,7 +37,12 @@ class Runtime(private val context: Context) {
                 node=Native.create(JSONObject().put("name",name).put("profile",File(context.filesDir,"identity.tox").path).put("password",ProfileKey.get(context)).toString())
                 check(node!=0L){Native.error()}
                 db=History(context);db.run("UPDATE transfers SET status='interrupted' WHERE status IN ('offered','transferring')")
-                refresh();bootstrap()
+                try{
+                    customNodes=parseNodes(prefs.getString("bootstrapExtra","[]")!!)
+                }catch(e:Exception){error(Exception("无法加载自定义 Tox 节点："+e.message))}
+                refresh()
+                recordNetwork("启动",detail="本机 "+transport[info.optInt("connection")])
+                bootstrap("启动")
             }catch(e: Exception){error(e)}
         }
         executor.scheduleWithFixedDelay({if(node!=0L && ::db.isInitialized)try{tick()}catch(e:Exception){error(e)}},100,100,TimeUnit.MILLISECONDS)
@@ -33,18 +50,113 @@ class Runtime(private val context: Context) {
     private fun error(e: Exception){errors.add(JSONObject().put("time",System.currentTimeMillis()).put("message",e.message?:"节点错误"));if(errors.size>10)errors.removeAt(0)}
     private fun call(c: JSONObject): JSONObject { check(node!=0L){errors.lastOrNull()?.optString("message")?:"节点尚未启动"};val r=JSONObject(Native.call(node,c.toString()));check(!r.has("error")){r.optString("error")};return r }
     private fun command(op: String, peer: String = "")=JSONObject().put("op",op).put("peer",peer)
-    private fun refresh(){info=call(command("info"));val friends=info.getJSONArray("friends");for(i in 0 until friends.length()){val f=friends.getJSONObject(i);connections[f.getString("peer")]=f.getInt("connection");db.peer(f.getString("peer"),f.getString("name"))}}
-    private fun bootstrap(){lastBootstrap=System.currentTimeMillis();val nodes=JSONArray(context.assets.open("bootstrap.json").bufferedReader().readText());for(i in 0 until nodes.length()){val n=nodes.getJSONObject(i);try{call(JSONObject().put("op","bootstrap").put("host",n.getString("host")).put("key",n.getString("key")).put("port",n.getInt("port")));val ports=n.optJSONArray("tcpPorts")?:JSONArray();for(j in 0 until ports.length())call(JSONObject().put("op","bootstrap").put("host",n.getString("host")).put("key",n.getString("key")).put("port",ports.getInt(j)).put("tcp",true))}catch(e:Exception){error(e)}}}
+    private fun refresh(){
+        info=call(command("info"))
+        val friends=info.getJSONArray("friends")
+        for(i in 0 until friends.length()){
+            val friend=friends.getJSONObject(i)
+            val peer=friend.getString("peer")
+            val status=friend.getInt("connection")
+            if(!connections.containsKey(peer)&&status==0)peerOfflineAt[peer]=SystemClock.elapsedRealtime()
+            connections[peer]=status
+            db.peer(peer,friend.getString("name"))
+        }
+    }
+    private fun parseNodes(text: String): JSONArray {
+        val nodes=JSONArray(text)
+        check(nodes.length()<=8){"最多 8 个自定义节点"}
+        val host=Regex("[A-Za-z0-9.:-]{1,253}")
+        val key=Regex("[0-9a-fA-F]{64}")
+        fun validPort(value: Any?)=value is Int && value in 1..65535
+        for(i in 0 until nodes.length()){
+            val node=nodes.getJSONObject(i)
+            val ports=node.getJSONArray("tcpPorts")
+            check((node.opt("host") as? String)?.matches(host)==true&&(node.opt("key") as? String)?.matches(key)==true&&
+                validPort(node.opt("port"))&&ports.length()<=4&&(0 until ports.length()).all { validPort(ports.opt(it)) }){
+                "节点需包含有效的 host、key、port 和 tcpPorts"
+            }
+        }
+        return nodes
+    }
+    private fun recordNetwork(event: String,peer: String="",detail: String="") {
+        db.transaction {
+            db.run("INSERT INTO network_events(time,event,peer,detail) VALUES(?,?,?,?)",System.currentTimeMillis(),event,peer,detail)
+            db.run("DELETE FROM network_events WHERE id<=(SELECT MAX(id)-100 FROM network_events)")
+        }
+    }
+    private fun bootstrap(reason: String) {
+        var submitted=0
+        var failed=0
+        val relayKeys=mutableSetOf<String>()
+        for(nodes in listOf(customNodes,publicNodes))for(i in 0 until nodes.length()){
+            val n=nodes.getJSONObject(i)
+            val host=n.getString("host")
+            val key=n.getString("key").uppercase()
+            fun submit(port: Int,tcp: Boolean){
+                try{
+                    call(JSONObject().put("op","bootstrap").put("host",host).put("key",key).put("port",port).put("tcp",tcp))
+                    submitted++
+                }catch(_:Exception){failed++}
+            }
+            submit(n.getInt("port"),false)
+            val ports=n.getJSONArray("tcpPorts")
+            if(ports.length()>0&&relayKeys.add(key))submit(ports.getInt(bootstrapRound%ports.length()),true)
+        }
+        lastBootstrap=SystemClock.elapsedRealtime()
+        nextBootstrap=lastBootstrap+bootstrapDelays[minOf(bootstrapRound,bootstrapDelays.lastIndex)]
+        bootstrapRound++
+        pendingBootstrap=null
+        recordNetwork("引导",detail="$reason · 已提交 $submitted 项 · 调用失败 $failed 项")
+    }
+    private fun recordConnection(peer: String,previous: Int,current: Int){
+        if(previous==current)return
+        val now=SystemClock.elapsedRealtime()
+        val offlineAt=if(peer.isEmpty())nodeOfflineAt else peerOfflineAt[peer]
+        val duration=if(current!=0&&offlineAt!=null)" · 离线 ${(now-offlineAt+500)/1000} 秒" else ""
+        if(peer.isEmpty()){
+            nodeOfflineAt=if(current==0)now else null
+            if(current==0)nextBootstrap=minOf(nextBootstrap,maxOf(now+1000,lastBootstrap+5000))
+            else bootstrapRound=0
+        }else if(current==0){
+            peerOfflineAt[peer]=now
+        }else{
+            peerOfflineAt.remove(peer)
+            if(peerOfflineAt.isEmpty()&&info.optInt("connection")!=0)bootstrapRound=0
+        }
+        recordNetwork(if(peer.isEmpty())"本机" else "联系人",peer,transport[previous]+" → "+transport[current]+duration)
+    }
     private fun send(peer: String,p: JSONObject){for(packet in Protocol.packets(p))call(command("send",peer).put("data",packet))}
     private fun flush(){val now=System.currentTimeMillis();for(row in db.rows("SELECT * FROM outbox WHERE last_attempt<? ORDER BY rowid LIMIT 128",now-5000)){
         val peer=row.getString("peer");if((connections[peer]?:0)==0)continue
         try{send(peer,JSONObject(row.getString("packet")));db.run("UPDATE outbox SET last_attempt=?,attempts=attempts+1 WHERE id=? AND peer=?",now,row.getString("id"),peer);db.run("UPDATE messages SET status='sending' WHERE id=? AND peer=? AND status='queued'",row.getString("id"),peer)}catch(_:Exception){break}
     }}
-    private fun tick(){val events=JSONArray(Native.poll(node));for(i in 0 until events.length())try{event(events.getJSONObject(i))}catch(e:Exception){error(e)};if(info.optInt("connection")==0&&System.currentTimeMillis()-lastBootstrap>60000)bootstrap();flush()}
+    private fun tick(){
+        val events=JSONArray(Native.poll(node))
+        for(i in 0 until events.length())try{event(events.getJSONObject(i))}catch(e:Exception){error(e)}
+        val now=SystemClock.elapsedRealtime()
+        val offline=info.optInt("connection")==0
+        if(now>=nextBootstrap&&(pendingBootstrap!=null||offline||peerOfflineAt.values.any { now-it in 20000L until 120000L })){
+            bootstrap(pendingBootstrap?:if(offline)"本机离线" else "联系人断线")
+        }
+        flush()
+    }
     private fun event(e: JSONObject){val type=e.getString("type");val peer=e.optString("peer")
+        if(peer.isNotEmpty()&&type!="friendRequest"&&!connections.containsKey(peer))return
         when(type){
-            "selfConnection" -> info.put("connection",e.getInt("connection"))
-            "connection" -> {connections[peer]=e.getInt("connection");if(e.getInt("connection")!=0){db.run("UPDATE outbox SET last_attempt=0 WHERE peer=?",peer);send(peer,Protocol.envelope("hello",JSONObject().put("name",name).put("capabilities",JSONArray(listOf("chat","file","file-resume")))))}else db.run("UPDATE transfers SET status='interrupted' WHERE peer=? AND status IN ('offered','transferring')",peer)}
+            "selfConnection" -> {
+                val status=e.getInt("connection")
+                recordConnection("",info.optInt("connection"),status)
+                info.put("connection",status)
+            }
+            "connection" -> {
+                val status=e.getInt("connection")
+                recordConnection(peer,connections[peer]?:0,status)
+                connections[peer]=status
+                if(status!=0){
+                    db.run("UPDATE outbox SET last_attempt=0 WHERE peer=?",peer)
+                    send(peer,Protocol.envelope("hello",JSONObject().put("name",name).put("capabilities",JSONArray(listOf("chat","file","file-resume")))))
+                }else db.run("UPDATE transfers SET status='interrupted' WHERE peer=? AND status IN ('offered','transferring')",peer)
+            }
             "friendRequest" -> db.run("INSERT OR REPLACE INTO requests(peer,message) VALUES(?,?)",peer,e.getString("message"))
             "name" -> db.peer(peer,e.getString("name"))
             "packet" -> fragments.read(peer,e.getString("data"))?.let { receive(peer,it) }
@@ -110,12 +222,47 @@ class Runtime(private val context: Context) {
         }
     }
 
+    // Only files inside the app's private folders, and only if no other record still uses them.
+    private fun removeFile(path: String) {
+        if(path.isEmpty()||db.first("SELECT id FROM transfers WHERE path=?",path)!=null)return
+        val roots=listOf("downloads","uploads").map { File(context.filesDir,it).canonicalPath+File.separator }
+        for(file in listOf(File(path),File("$path.part")))
+            if(roots.any { file.canonicalPath.startsWith(it) } && file.exists() && !file.delete())error(Exception("无法删除文件："+file.name))
+    }
+
+    // Local deletion only. Contacts stay, and the "received" table stays so retries do not bring messages back.
+    private fun deleteHistory(peer: String, messages: List<String>, transfers: List<String>) {
+        val canCancel=db.first("SELECT capabilities FROM peers WHERE peer=?",peer)!!.getString("capabilities").contains("\"ai-cancel\"")
+        val ids=messages.flatMap { val base=it.removeSuffix("-reply");listOf(base,"$base-reply") }.distinct()
+        val paths=mutableListOf<String>()
+        for(id in transfers){
+            val t=db.first("SELECT * FROM transfers WHERE id=? AND peer=?",id,peer) ?: continue
+            if(t.getString("status") in listOf("offered","transferring"))runCatching { call(command("cancelFile",peer).put("number",t.getInt("number"))) }
+            paths.add(t.getString("path"))
+        }
+        db.transaction {
+            for(id in ids){
+                val m=db.first("SELECT kind,status FROM messages WHERE id=? AND peer=?",id,peer)
+                val sent=(db.first("SELECT attempts FROM outbox WHERE id=? AND peer=?",id,peer)?.getInt("attempts") ?: 1)>0
+                db.run("DELETE FROM outbox WHERE id=? AND peer=?",id,peer)
+                if(canCancel && sent && m?.getString("kind")=="agent.request" && m.getString("status") !in listOf("answered","failed","cancelled"))
+                    db.queue(peer,Protocol.envelope("agent.cancel",JSONObject().put("stream",id)),false)
+                db.run("DELETE FROM chunks WHERE stream=? AND peer=?",id,peer)
+                db.run("DELETE FROM messages WHERE id=? AND peer=?",id,peer)
+            }
+            for(id in transfers)db.run("DELETE FROM transfers WHERE id=? AND peer=?",id,peer)
+        }
+        paths.forEach { removeFile(it) }
+    }
+
     private fun receive(peer: String,p: JSONObject){
         check(db.first("SELECT peer FROM peers WHERE peer=?",peer)!=null){"Unknown sender"};val b=p.getJSONObject("body");val t=p.getString("t");val id=p.getString("id")
         if(t=="ack"){db.transaction{db.run("DELETE FROM outbox WHERE id=? AND peer=?",b.getString("id"),peer);db.run("UPDATE messages SET status='delivered' WHERE id=? AND peer=? AND direction='out' AND status IN ('queued','sending')",b.getString("id"),peer)};return}
         if(t=="hello"){db.peer(peer,b.optString("name").take(128));val caps=b.optJSONArray("capabilities")?:JSONArray();val allowed=JSONArray();for(i in 0 until caps.length())if(caps.optString(i) in listOf("chat","file","agent","llm","ai-session","ai-cancel","ai-modes","dsh-chat","model-chat","model-vision","file-resume"))allowed.put(caps.getString(i));db.run("UPDATE peers SET capabilities=? WHERE peer=?",allowed.toString(),peer);if((connections[peer]?:0)!=0&&hasResume(peer))resumeOutgoing(peer);return}
         val duplicate=db.first("SELECT id FROM received WHERE id=? AND peer=?",id,peer)!=null
-        if(!duplicate)db.transaction {
+        // A late AI reply to a deleted question is acknowledged and dropped.
+        val orphan=t.startsWith("stream.") && db.first("SELECT id FROM messages WHERE id=? AND peer=?",b.getString("stream"),peer)==null
+        if(!duplicate && !orphan)db.transaction {
             db.run("INSERT INTO received VALUES(?,?,?)",id,peer,System.currentTimeMillis())
             if(t=="chat"||t=="agent.request")db.run("INSERT OR IGNORE INTO messages(id,peer,direction,kind,text,status,ts,session,ai_mode) VALUES(?,?,?,?,?,?,?,?,?)",id,peer,"in",t,b.getString("text"),"stored",p.getLong("ts"),b.optString("session","legacy"),b.optString("mode","legacy"))
             if(t.startsWith("stream.")){
@@ -140,12 +287,30 @@ class Runtime(private val context: Context) {
     fun request(c: JSONObject): JSONObject = executor.submit<JSONObject>{ action(c) }.get(15,TimeUnit.SECONDS)
     private fun action(c: JSONObject): JSONObject {
         val op=c.getString("op");val peer=c.optString("peer")
+        if(op in listOf("networkDiagnostics","retryNetwork","setBootstrap")){
+            check(::db.isInitialized&&node!=0L){"正在启动 Tox 节点"}
+            if(op=="networkDiagnostics")return JSONObject()
+                .put("toxVersion",info.optString("toxVersion")).put("connection",info.optInt("connection"))
+                .put("bootstrapExtra",customNodes.toString(2))
+                .put("events",JSONArray(db.rows("SELECT time,event,substr(peer,-8) AS peer,detail FROM network_events ORDER BY id DESC LIMIT 100")))
+            if(op=="setBootstrap"){
+                val extra=parseNodes(c.getString("value"))
+                check(prefs.edit().putString("bootstrapExtra",extra.toString()).commit()){"无法保存自定义节点"}
+                customNodes=extra
+                scheduleReconnect("自定义节点更新")
+            }else{
+                val skipped=SystemClock.elapsedRealtime()-lastBootstrap<5000
+                if(!skipped)scheduleReconnect("手动刷新")
+                return JSONObject().put("ok",true).put("skipped",skipped)
+            }
+            return JSONObject().put("ok",true)
+        }
         if(op=="snapshot"){
             check(::db.isInitialized && node!=0L){errors.lastOrNull()?.optString("message")?:"正在启动 Tox 节点"}
             val peers=JSONArray();for(p in db.rows("SELECT * FROM peers ORDER BY name")){val key=p.getString("peer");p.put("connection",connections[key]?:0).put("capabilities",JSONArray(p.getString("capabilities")));db.first("SELECT text AS preview,ts FROM messages WHERE peer=? ORDER BY ts DESC LIMIT 1",key)?.let{p.put("preview",it.getString("preview")).put("ts",it.getLong("ts"))};peers.put(p)}
             return JSONObject().put("platform","android").put("name",name).put("address",info.getString("address")).put("connection",info.optInt("connection")).put("aiConfigured",false).put("realtime",prefs.getBoolean("realtime",true)).put("peers",peers).put("requests",JSONArray(db.rows("SELECT * FROM requests"))).put("messages",if(peer.isEmpty())JSONArray() else JSONArray(db.rows("SELECT * FROM (SELECT rowid AS sort,* FROM messages WHERE peer=? ORDER BY ts DESC,rowid DESC LIMIT 300) ORDER BY ts,sort",peer))).put("transfers",if(peer.isEmpty())JSONArray() else JSONArray(db.rows("SELECT * FROM transfers WHERE peer=? AND hidden=0 ORDER BY ts DESC,rowid DESC LIMIT 100",peer))).put("outbox",db.first("SELECT COUNT(*) AS n FROM outbox")!!.getInt("n")).put("errors",JSONArray(errors))
         }
-        if(op=="add"){val r=call(command("add").put("address",Protocol.address(c.getString("address"))));db.peer(r.getString("peer"),c.optString("name"));refresh();return r}
+        if(op=="add"){val r=call(command("add").put("address",Protocol.address(c.getString("address"))));db.peer(r.getString("peer"));val alias=c.optString("name").trim();if(alias.isNotEmpty())db.run("UPDATE peers SET alias=? WHERE peer=?",alias.take(60),r.getString("peer"));refresh();return r}
         if(op=="accept"){val r=call(command("accept",peer));db.peer(peer);db.run("DELETE FROM requests WHERE peer=?",peer);refresh();return r}
         if(op=="reject"){db.run("DELETE FROM requests WHERE peer=?",peer);return JSONObject().put("ok",true)}
         if(op=="name"){val n=c.getString("name").trim();check(n.isNotEmpty()&&n.toByteArray().size<=128){"名称需在 1–128 字节内"};call(command("name").put("name",n));name=n;prefs.edit().putString("name",name).commit();return JSONObject().put("ok",true)}
@@ -184,6 +349,27 @@ class Runtime(private val context: Context) {
             val caps=db.first("SELECT capabilities FROM peers WHERE peer=?",peer)!!.getString("capabilities");check(caps.contains("\"ai-cancel\"")){"请先升级对方的 ToChat 以支持停止生成"}
             db.queue(peer,Protocol.envelope("agent.cancel",JSONObject().put("stream",id)),false);db.run("UPDATE messages SET status='cancelling' WHERE id=? AND peer=?",id,peer);flush();return JSONObject().put("ok",true)
         }
+        if(op=="setAlias"){db.run("UPDATE peers SET alias=? WHERE peer=?",c.getString("alias").trim().take(60),peer);return JSONObject().put("ok",true)}
+        if(op=="removePeer"){
+            val paths=db.rows("SELECT DISTINCT path FROM transfers WHERE peer=? AND path<>''",peer).map { it.getString("path") }
+            // It may already be gone from Tox if an earlier attempt stopped halfway.
+            refresh()
+            val friends=info.getJSONArray("friends")
+            if((0 until friends.length()).any { friends.getJSONObject(it).getString("peer")==peer })call(command("remove",peer))
+            db.transaction { for(table in listOf("messages","transfers","outbox","received","chunks","requests","peers"))db.run("DELETE FROM $table WHERE peer=?",peer) }
+            connections.remove(peer);peerOfflineAt.remove(peer);refresh()
+            val failed=paths.count { runCatching { removeFile(it) }.isFailure }
+            return JSONObject().put("ok",true).put("failed",failed)
+        }
+        if(op=="clearHistory"){
+            val messages=db.rows("SELECT id FROM messages WHERE peer=?",peer).map { it.getString("id") }
+            val transfers=if(c.optBoolean("files"))db.rows("SELECT id FROM transfers WHERE peer=?",peer).map { it.getString("id") } else emptyList()
+            deleteHistory(peer,messages,transfers);return JSONObject().put("ok",true)
+        }
+        if(op=="deleteItems"){
+            fun list(key: String): List<String> { val a=c.getJSONArray(key);return (0 until a.length()).map { a.getString(it) } }
+            deleteHistory(peer,list("messages"),list("transfers"));return JSONObject().put("ok",true)
+        }
         if(op=="sendFile")return sendFile(c)
         if(op in listOf("hideTransfer","restoreTransfer","retryFile")){
             val t=db.first("SELECT * FROM transfers WHERE id=? AND peer=? AND status IN ('cancelled','interrupted')",c.getString("id"),peer)?:error("只能处理已取消或中断的附件")
@@ -216,6 +402,18 @@ class Runtime(private val context: Context) {
         }
         error("未知操作")
     }
-    fun reconnect(){executor.execute { if(node!=0L)try{bootstrap()}catch(e:Exception){error(e)} }}
+    private fun scheduleReconnect(reason: String){
+        pendingBootstrap=reason
+        bootstrapRound=0
+        nextBootstrap=minOf(nextBootstrap,maxOf(SystemClock.elapsedRealtime()+1000,lastBootstrap+5000))
+    }
+    fun reconnect(event: String){
+        executor.execute {
+            if(node!=0L&&::db.isInitialized)try{
+                recordNetwork("系统网络",detail=event)
+                scheduleReconnect("系统网络变化")
+            }catch(e:Exception){error(e)}
+        }
+    }
     fun close(){executor.submit {if(node!=0L){Native.destroy(node);node=0};if(::db.isInitialized)db.close()}.get(15,TimeUnit.SECONDS);executor.shutdownNow()}
 }

@@ -178,7 +178,8 @@ struct Node {
       uint8_t address[TOX_ADDRESS_SIZE];tox_self_get_address(tox,address);uint8_t dht[32];tox_self_get_dht_id(tox,dht);
       json friends=json::array();std::vector<uint32_t> ids(tox_self_get_friend_list_size(tox));tox_self_get_friend_list(tox,ids.data());
       for(auto f:ids){Tox_Err_Friend_Query e;std::vector<uint8_t> name(tox_friend_get_name_size(tox,f,&e));tox_friend_get_name(tox,f,name.data(),&e);friends.push_back({{"peer",key(f)},{"name",std::string(name.begin(),name.end())},{"connection",(int)tox_friend_get_connection_status(tox,f,&e)}});}
-      Tox_Err_Get_Port e;return {{"address",hex(address,sizeof(address))},{"dht",hex(dht,32)},{"port",tox_self_get_udp_port(tox,&e)},{"connection",(int)tox_self_get_connection_status(tox)},{"friends",friends}};
+      Tox_Err_Get_Port e;return {{"address",hex(address,sizeof(address))},{"dht",hex(dht,32)},{"port",tox_self_get_udp_port(tox,&e)},{"connection",(int)tox_self_get_connection_status(tox)},{"friends",friends},
+        {"toxVersion",std::to_string(tox_version_major())+"."+std::to_string(tox_version_minor())+"."+std::to_string(tox_version_patch())}};
     }
     if(op=="bootstrap"){
       auto pk=unhex(c.at("key"),32);std::string host=c.at("host");uint16_t port=c.at("port");Tox_Err_Bootstrap e;
@@ -186,8 +187,23 @@ struct Node {
       if(!ok)throw std::runtime_error("Bootstrap failed: "+std::to_string(e));return {{"ok",true}};
     }
     if(op=="add"){
-      auto address=unhex(c.at("address"),38);auto msg=c.value("message",std::string("ToChat 濂藉弸璇锋眰"));Tox_Err_Friend_Add e;
-      auto f=tox_friend_add(tox,address.data(),(const uint8_t*)msg.data(),msg.size(),&e);if(e!=TOX_ERR_FRIEND_ADD_OK)throw std::runtime_error("Add friend failed: "+std::to_string(e));save();return {{"peer",key(f)}};
+      const auto address=unhex(c.at("address"),TOX_ADDRESS_SIZE);
+      const auto msg=c.value("message",std::string("ToChat 好友请求"));
+      Tox_Err_Friend_Add error;
+      const auto friendNumber=tox_friend_add(tox,address.data(),reinterpret_cast<const uint8_t*>(msg.data()),msg.size(),&error);
+      if(error==TOX_ERR_FRIEND_ADD_OK){
+        save();
+        return {{"peer",key(friendNumber)},{"status","requested"}};
+      }
+      if(error==TOX_ERR_FRIEND_ADD_ALREADY_SENT||error==TOX_ERR_FRIEND_ADD_SET_NEW_NOSPAM){
+        const auto peer=hex(address.data(),TOX_PUBLIC_KEY_SIZE);
+        const bool updated=error==TOX_ERR_FRIEND_ADD_SET_NEW_NOSPAM;
+        if(updated)save();
+        return {{"peer",key(friendNo(peer))},{"status",updated?"updated":"existing"}};
+      }
+      if(error==TOX_ERR_FRIEND_ADD_OWN_KEY)throw std::runtime_error("请输入对方的 Tox ID");
+      if(error==TOX_ERR_FRIEND_ADD_BAD_CHECKSUM)throw std::runtime_error("Tox ID 校验失败，请重新复制完整地址");
+      throw std::runtime_error(std::string("添加联系人失败：")+tox_err_friend_add_to_string(error));
     }
     if(op=="accept"){
       auto pk=unhex(c.at("peer"),32);Tox_Err_Friend_Add e;auto f=tox_friend_add_norequest(tox,pk.data(),&e);
@@ -195,7 +211,13 @@ struct Node {
     }
     if(op=="name"){std::string name=c.at("name");Tox_Err_Set_Info e;if(!tox_self_set_name(tox,(const uint8_t*)name.data(),name.size(),&e))throw std::runtime_error("Invalid name");save();return {{"ok",true}};}
     auto f=friendNo(c.at("peer"));
-    if(op=="remove"){Tox_Err_Friend_Delete e;if(!tox_friend_delete(tox,f,&e))throw std::runtime_error("Remove failed");save();return {{"ok",true}};}
+    if(op=="remove"){
+      Tox_Err_Friend_Delete e;
+      if(!tox_friend_delete(tox,f,&e))throw std::runtime_error("Remove failed");
+      auto file=files.lower_bound({f,0});
+      while(file!=files.end()&&file->first.first==f)file=files.erase(file);
+      save();return {{"ok",true}};
+    }
     if(op=="send"){
       std::string data=c.at("data");if(data.size()>1372)throw std::runtime_error("Packet exceeds Tox limit");std::vector<uint8_t> b={160};b.insert(b.end(),data.begin(),data.end());Tox_Err_Friend_Custom_Packet e;
       if(!tox_friend_send_lossless_packet(tox,f,b.data(),b.size(),&e))throw std::runtime_error("Send failed: "+std::to_string(e));return {{"ok",true}};

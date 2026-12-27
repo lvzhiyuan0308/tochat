@@ -9,8 +9,16 @@ import android.content.pm.ServiceInfo
 class ToxService : Service() {
     companion object { @Volatile var runtime: Runtime? = null }
     private lateinit var network: ConnectivityManager
-    private val callback=object: ConnectivityManager.NetworkCallback(){override fun onAvailable(n:Network){runtime?.reconnect()};override fun onLost(n:Network){runtime?.reconnect()}}
-    override fun onCreate(){super.onCreate();network=getSystemService(ConnectivityManager::class.java);network.registerDefaultNetworkCallback(callback);runtime=Runtime(applicationContext)}
+    private val callback=object: ConnectivityManager.NetworkCallback(){
+        override fun onAvailable(n:Network){runtime?.reconnect("默认网络可用")}
+        override fun onLost(n:Network){runtime?.reconnect("默认网络断开")}
+    }
+    override fun onCreate(){
+        super.onCreate()
+        network=getSystemService(ConnectivityManager::class.java)
+        runtime=Runtime(applicationContext)
+        network.registerDefaultNetworkCallback(callback)
+    }
     override fun onStartCommand(intent: Intent?,flags: Int,startId: Int): Int {
         val realtime=getSharedPreferences("tochat",MODE_PRIVATE).getBoolean("realtime",true)
         if(realtime){

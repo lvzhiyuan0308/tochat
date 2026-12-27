@@ -32,3 +32,57 @@ dialog{color:var(--ink);width:min(440px,calc(100% - 32px));border:1px solid var(
   .mode-tabs{gap:2px;max-width:100%}
   .mode-tabs button{padding-inline:7px}
 }
+
+/* Android: Telegram-like compact layout, separate contact and chat screens. */
+.android-only{display:none}
+body.android{--bar:#2a6fa8}
+.android .android-only:not([hidden]){display:flex}
+.android .workspace{display:block;height:100dvh}
+.android .sidebar{height:100dvh;padding:0;background:#fff;border:0;position:relative}
+.android .chat{display:none;height:100dvh;position:relative;background:#dfe7ec}
+.android .workspace.selected .sidebar{display:none}
+.android .workspace.selected .chat{display:flex}
+.android .brand,.android .chat-header,.android .select-bar{min-height:52px;padding:4px;gap:4px;background:var(--bar);color:#fff;border:0;align-items:center}
+.android .brand h1{font-size:18px}.android .brandmark,.android .brand span,.android .contact-heading h2,.android .sidebar-foot,.android #peer-details{display:none}
+.android .brand>div:not(.brandmark){flex:1}.android #identity{order:-1;margin:0}
+.android .brand button,.android .chat-header button,.android .select-bar button{background:none;color:#fff;min-width:44px}
+.android #back{display:block}
+.android #more{font-size:24px}
+.android .node-status{margin:0;padding:4px 14px;border:0;border-radius:0;gap:8px}
+.android .node-status strong,.android .node-status div>span{display:inline;font-size:11px;margin-right:6px}
+.android .search{display:none;margin:0;padding:0 12px}.android .searching .search{display:flex}
+.android .contact-heading{position:absolute;right:18px;bottom:max(20px,env(safe-area-inset-bottom));z-index:2}
+.android #add{width:54px;height:54px;border-radius:50%;background:var(--bar);color:#fff}
+.android #contacts{margin:0;padding:0 0 84px}
+.android .contact{margin:0;border-radius:0;padding:8px 12px;gap:10px;min-height:62px;border-bottom:1px solid #e8ecef;box-shadow:none}
+.android .avatar{border-radius:50%}.android .contact-copy strong{margin-bottom:3px}
+.android .chat-header .avatar{width:36px;height:36px}
+.android .peer-heading h2{font-size:16px}.android .peer-heading p{margin:1px 0 0;color:#fff;font-size:12px}
+.android .messages{padding:8px 6px}
+.android .message-row{margin:0 0 5px;padding:0 2px}
+.android .bubble{padding:6px 10px;border-radius:12px;background:#fff;font-size:15px;line-height:1.45;max-width:85%;-webkit-user-select:none;user-select:none}
+.android .out .bubble{background:#e3f7d3}
+.android .message-meta{margin-top:2px}.android .day-label{margin:4px 0 8px}
+.android .file-card{background:#fff}.android .out .file-card{background:#e3f7d3}
+.android .file-card summary{min-height:56px;padding:8px 10px;-webkit-user-select:none;user-select:none}
+.android .message-row.picked{background:#b9d3e8}
+.android .composer{background:#fff}.android .plain-chat .compose-toolbar{display:none}
+.android .queue-hint{display:none}
+.android .chat-menu{position:absolute;right:8px;top:48px;z-index:5;flex-direction:column;background:#fff;border-radius:8px;box-shadow:0 4px 18px #0004;min-width:180px}
+.android .chat-menu button{background:none;text-align:left;padding:0 16px}
+.android .select-bar{background:#34495e}.android .select-bar strong{flex:1}
+.android .find-bar{padding:4px 8px;background:#fff;gap:4px}.android .find-bar input{flex:1}
+.android .delete-bar{padding:8px;background:#fff}
+.android .delete-bar button{flex:1;background:#b3261e;color:#fff;border-radius:8px}
+.android .chat.selecting .chat-header,.android .chat.selecting .composer{display:none}
+.android .danger{color:#b3261e}
+.android .mode-switch.gone{display:none!important}
+.android #delete-dialog h2{font-size:17px;margin:0}
+.android dialog.sheet{width:100%;max-width:100%;margin:auto 0 0;padding:8px 0 max(8px,env(safe-area-inset-bottom));border:0;border-radius:16px 16px 0 0;max-height:70dvh}
+.android #sheet button{display:block;width:100%;min-height:48px;background:none;text-align:left;padding:0 20px;font-size:16px}
+.android #sheet .danger{color:#b3261e}
+.android #text-dialog{padding:16px}
+.android #text-body{white-space:pre-wrap;overflow-wrap:anywhere;font-size:16px;line-height:1.6;max-height:50dvh;overflow:auto;-webkit-user-select:text;user-select:text}
+.android #scan-video{display:block;width:100%;aspect-ratio:1;object-fit:cover;background:#000;border-radius:12px;margin-top:12px}
+.danger{color:#b3261e}.android #remove-files-option,.android #remove-peer{display:none!important}
+.network-events{max-height:32vh;overflow:auto;background:var(--paper);padding:12px;border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.6 var(--mono)}

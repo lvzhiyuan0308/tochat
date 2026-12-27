@@ -1,7 +1,10 @@
 param([string]$BaseToolchain = 'C:\Users\lvzhiyuan\WorkBuddy\2026-09-06-18-01-12\gmmff-chat\toolchain')
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path $PSScriptRoot -Parent
-$packageVersion = (Get-Content -LiteralPath "$projectRoot\package.json" -Raw | ConvertFrom-Json).version
+$androidGradle = Get-Content -LiteralPath "$projectRoot\mobile\android\app\build.gradle" -Raw
+$versionMatch = [regex]::Match($androidGradle, "(?m)^\s*versionName\s+'([^']+)'")
+if (!$versionMatch.Success) { throw 'Android versionName not found in app/build.gradle.' }
+$packageVersion = $versionMatch.Groups[1].Value
 $env:JAVA_HOME = "$BaseToolchain\jdk-17.0.20.1+1"
 $env:ANDROID_HOME = "$BaseToolchain\sdk"
 $env:ANDROID_SDK_ROOT = $env:ANDROID_HOME

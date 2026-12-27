@@ -14,12 +14,20 @@ Windows 便携包 `dist/ToChat-1.2.1-windows.zip`，解压后双击其中的 `St
 
 ### Android
 
-安装 `dist/android/ToChat-1.2.1-debug.apk`（签名 Debug 包，可直接安装，Android 8.0+，ARM64/x86_64）。`release-unsigned.apk` 是未签名发布产物，不能直接安装。
+安装 `dist/android/ToChat-1.2.6-debug.apk`（签名 Debug 包，可直接安装，Android 8.0+，ARM64/x86_64）。`release-unsigned.apk` 是未签名发布产物，不能直接安装。
 
 1. 两端点击“我的身份”，分享二维码或 Tox ID。
 2. 另一端点击“添加联系人”，粘贴 ID，或选择二维码图片读取。
 3. 收到好友请求后主动接受。
 4. 联系人在线后显示 UDP 连接或 TCP 中继；可以聊天和发送文件。
+
+### 连接诊断与自定义节点
+
+在「我的身份 → 连接诊断」查看本机和联系人最近 100 条网络事件、断线时长及 Tox 版本，也可以手动重新引导或复制记录。两端会在联系人离线的前两分钟内重试引导，首次重试至少间隔 20 秒。Android 在默认网络切换时会触发重新引导。
+
+两端共用 `shared/bootstrap.json` 作为内置节点列表。接入自有 `tox-bootstrapd` 时，可以在 Windows 数据目录添加 `bootstrap-extra.json` 并重启服务，在 Android 的「连接诊断」粘贴同一份 JSON 并保存。节点会先使用自定义列表，再提交内置节点。更新已使用的中继地址或移除节点后，重启 ToChat 可重新加载中继连接。
+
+每个节点填写 `host`、`key`、`port`、`tcpPorts`。其中 `key` 是中继的 64 位十六进制 DHT 公钥，`port` 为 UDP 引导端口，`tcpPorts` 按优先顺序填写 TCP 端口。例如使用 UDP `33445` 和 TCP `443` 时，分别填 `33445` 和 `[443]`。建议两端使用同一个可达的中继。
 5. 对方离线时消息显示“待发送”，双方重新在线后自动送达；文件需对方在线。
 6. Windows 自动接收联系人发来的文件，Android 收到文件时点击“接收”。完成后可点“保存副本”，用系统文件选择器导出。
 

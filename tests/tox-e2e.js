@@ -23,8 +23,20 @@ try{
   await new Promise(r=>llm.listen(0,'127.0.0.1',r));
   a=new ToxNode({profile:path.join(dir,'a.tox'),password,name:'Alice',port:34561,udp:!tcp});b=new ToxNode({profile:path.join(dir,'b.tox'),password,name:'Bob',port:34562,udp:!tcp});
   const ai=a.call({op:'info'}),bi=b.call({op:'info'});assert.equal(toxAddress(ai.address),ai.address);
-  a.call({op:'add',address:bi.address});b.call({op:'accept',peer:ai.address.slice(0,64)});
   const pkA=ai.address.slice(0,64),pkB=bi.address.slice(0,64);
+  assert.deepEqual(a.call({op:'add',address:bi.address}),{peer:pkB,status:'requested'});
+  assert.deepEqual(a.call({op:'add',address:bi.address}),{peer:pkB,status:'existing'});
+  assert.throws(()=>a.call({op:'add',address:ai.address}),/对方的 Tox ID/);
+  const updatedAddress=Buffer.from(bi.address,'hex');
+  updatedAddress[32]^=0xff;
+  updatedAddress[36]^=0xff;
+  assert.deepEqual(a.call({op:'add',address:toxAddress(updatedAddress.toString('hex'))}),{peer:pkB,status:'updated'});
+  assert.deepEqual(a.call({op:'add',address:bi.address}),{peer:pkB,status:'updated'});
+  assert.deepEqual(b.call({op:'add',address:ai.address}),{peer:pkA,status:'requested'});
+  assert.deepEqual(b.call({op:'add',address:ai.address}),{peer:pkA,status:'existing'});
+  assert.equal(a.call({op:'info'}).friends.length,1);
+  assert.equal(b.call({op:'info'}).friends.length,1);
+  console.log('PASS duplicate and reciprocal requests without duplicate contacts');
   ea=new Engine(a,new Store(path.join(dir,'a.db')),{name:'Alice',downloads:path.join(dir,'downloads'),bootstrap:nodes});eb=new Engine(b,new Store(path.join(dir,'b.db')),{name:'Bob',downloads:path.join(dir,'downloads'),bootstrap:nodes,llm:{baseURL:`http://127.0.0.1:${llm.address().port}/v1`,model:'test'}});
   if(!tcp){a.call({op:'bootstrap',host:'127.0.0.1',port:bi.port,key:bi.dht});b.call({op:'bootstrap',host:'127.0.0.1',port:ai.port,key:ai.dht});}
   await until(()=>ea.connections.get(pkB)===(tcp?1:2)&&eb.connections.get(pkA)===(tcp?1:2));console.log('PASS native encrypted Tox '+(tcp?'public TCP relay':'UDP')+' peers connected');

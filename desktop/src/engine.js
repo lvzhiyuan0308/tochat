@@ -1,18 +1,23 @@
 import { randomUUID } from 'node:crypto';
-import { statfsSync } from 'node:fs';
+import { performance } from 'node:perf_hooks';
+import { statfsSync, realpathSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 import { envelope, packets, Reassembler, toxAddress, validate } from '../../protocol/envelope.js';
 import { attachmentCode, dshCompletion } from './dsh.js';
 import { modelCompletion } from './model-chat.js';
 const CHAT_CAPS=['chat','file','ai-modes','file-resume'];
 const AI_CAPS=[...CHAT_CAPS,'agent','llm','ai-session','ai-cancel','dsh-chat','model-chat','model-vision'];
+const BOOTSTRAP_DELAYS=[10000,20000,40000,60000];
+const PEER_RETRY_WINDOW=120000;
+const transport=['离线','TCP 中继','UDP'];
 export class Engine {
   constructor(node,store,{name,downloads,llm=null,dsh=null,bootstrap=[],autoAcceptFiles=false}) {
     this.node=node;this.store=store;this.name=name;this.downloads=downloads;this.llm=llm;this.dsh=dsh;this.bootstrap=bootstrap;
     this.autoAcceptFiles=autoAcceptFiles;
-    this.reassembler=new Reassembler();this.jobs=new Map();this.errors=[];this.connections=new Map();this.closed=false;this.lastBootstrap=0;
+    this.reassembler=new Reassembler();this.jobs=new Map();this.errors=[];this.connections=new Map();this.closed=false;
+    this.bootstrapRound=0;this.nextBootstrap=Infinity;this.lastBootstrap=-Infinity;this.nodeOfflineAt=null;this.peerOfflineAt=new Map();
     this.aiPending=new Map();
-    this.refresh();this.connect();
+    this.refresh();this.recordNetwork('启动','','本机 '+transport[this.info.connection]);this.connect('启动');
     // Previous requests must get an explicit terminal reply after a crash.
     for(const m of store.all("SELECT * FROM messages WHERE direction='in' AND kind='agent.request' AND status='processing'")){
       this.queue(m.peer,envelope('stream.error',{stream:m.id,text:'AI 节点已重启，请重新提问'}),false);store.run("UPDATE messages SET status='stored' WHERE id=? AND peer=?",m.id,m.peer);
@@ -32,10 +37,63 @@ export class Engine {
     else this.llm=config;
     for(const [peer,connection] of this.connections)if(connection){try{this.send(peer,envelope('hello',{name:this.name,capabilities:this.capabilities()}));}catch(e){this.error(e);}}
   }
-  refresh(){this.info=this.node.call({op:'info'});for(const f of this.info.friends){this.connections.set(f.peer,f.connection);this.store.peer(f.peer,f.name);}}
-  connect(){this.lastBootstrap=Date.now();for(const n of this.bootstrap){try{this.node.call({op:'bootstrap',host:n.host,key:n.key,port:n.port});for(const port of n.tcpPorts||[])this.node.call({op:'bootstrap',host:n.host,key:n.key,port,tcp:true});}catch(e){this.error(e);}}}
+  refresh(){
+    this.info=this.node.call({op:'info'});
+    for(const f of this.info.friends){
+      if(!this.connections.has(f.peer)&&!f.connection)this.peerOfflineAt.set(f.peer,performance.now());
+      this.connections.set(f.peer,f.connection);
+      this.store.peer(f.peer,f.name);
+    }
+  }
+  recordNetwork(event,peer='',detail=''){
+    this.store.transaction(()=>{
+      const {lastInsertRowid}=this.store.run('INSERT INTO network_events(time,event,peer,detail) VALUES(?,?,?,?)',Date.now(),event,peer,detail);
+      this.store.run('DELETE FROM network_events WHERE id<=?',lastInsertRowid-100);
+    });
+  }
+  connect(reason){
+    if(!this.bootstrap.length)return;
+    let submitted=0,failed=0;
+    const relayKeys=new Set();
+    for(const {host,key,port,tcpPorts=[]} of this.bootstrap){
+      const submit=(port,tcp)=>{
+        try{this.node.call({op:'bootstrap',host,key,port,tcp});submitted++;}
+        catch{failed++;}
+      };
+      submit(port,false);
+      // Tox keeps one connection per relay key. Rotate alternate ports on retries.
+      const relayId=key.toUpperCase();
+      if(tcpPorts.length&&!relayKeys.has(relayId)){
+        relayKeys.add(relayId);
+        submit(tcpPorts[this.bootstrapRound%tcpPorts.length],true);
+      }
+    }
+    this.lastBootstrap=performance.now();
+    this.nextBootstrap=this.lastBootstrap+BOOTSTRAP_DELAYS[Math.min(this.bootstrapRound,BOOTSTRAP_DELAYS.length-1)];
+    this.bootstrapRound++;
+    this.recordNetwork('引导', '', `${reason} · 已提交 ${submitted} 项 · 调用失败 ${failed} 项`);
+  }
+  recordConnection(peer,previous,current){
+    if(previous===current)return;
+    const now=performance.now();
+    const offlineAt=peer?this.peerOfflineAt.get(peer):this.nodeOfflineAt;
+    const duration=current&&offlineAt!=null?` · 离线 ${Math.round((now-offlineAt)/1000)} 秒`:'';
+    if(peer){
+      if(current){
+        this.peerOfflineAt.delete(peer);
+        if(!this.peerOfflineAt.size&&this.info.connection)this.bootstrapRound=0;
+      }
+      else this.peerOfflineAt.set(peer,now);
+    }else{
+      this.nodeOfflineAt=current?null:now;
+      if(!current)this.nextBootstrap=Math.min(this.nextBootstrap,Math.max(now+1000,this.lastBootstrap+5000));
+      if(current)this.bootstrapRound=0;
+    }
+    this.recordNetwork(peer?'联系人':'本机',peer,transport[previous]+' → '+transport[current]+duration);
+  }
   send(peer,p){for(const data of packets(p))this.node.call({op:'send',peer,data});}
-  queue(peer,p,show=true){validate(p);this.store.queue(peer,p,show);return p.id;}
+  queue(peer,p,show=true){validate(p);if(this.hasPeer(peer))this.store.queue(peer,p,show);return p.id;}
+  hasPeer(peer){return !!this.store.get('SELECT peer FROM peers WHERE peer=?',peer);}
   flush(now=Date.now()){
     for(const row of this.store.all('SELECT * FROM outbox WHERE last_attempt<? ORDER BY rowid LIMIT 128',now-5000)){
       if(!this.connections.get(row.peer))continue;
@@ -44,11 +102,16 @@ export class Engine {
   }
   tick(){
     for(const e of this.node.poll()){try{this.event(e);}catch(err){this.error(err);}}
-    if(!this.info.connection&&Date.now()-this.lastBootstrap>60000)this.connect();this.flush();
+    const now=performance.now();
+    const waitingPeer=[...this.peerOfflineAt.values()].some(since=>now-since>=20000&&now-since<PEER_RETRY_WINDOW);
+    if(now>=this.nextBootstrap&&(!this.info.connection||waitingPeer))this.connect(this.info.connection?'联系人断线':'本机离线');
+    this.flush();
   }
   event(e){
-    if(e.type==='selfConnection'){this.info.connection=e.connection;return;}
+    if(e.type==='selfConnection'){this.recordConnection('',this.info.connection,e.connection);this.info.connection=e.connection;return;}
+    if(e.peer&&e.type!=='friendRequest'&&!this.hasPeer(e.peer))return;
     if(e.type==='connection'){
+      this.recordConnection(e.peer,this.connections.get(e.peer)??0,e.connection);
       this.connections.set(e.peer,e.connection);
       if(e.connection){this.store.run('UPDATE outbox SET last_attempt=0 WHERE peer=?',e.peer);this.send(e.peer,envelope('hello',{name:this.name,capabilities:this.capabilities()}));}
       else {for(const t of this.store.all("SELECT * FROM transfers WHERE peer=? AND status IN ('offered','transferring')",e.peer))this.store.run("UPDATE transfers SET status='interrupted' WHERE id=?",t.id);}
@@ -180,7 +243,7 @@ export class Engine {
     entry.tail=(pending?.tail||Promise.resolve()).then(async()=>{
       const mode=p.body.mode;
       const config=mode==='agent'?this.dsh:mode==='model'?this.llm:null;
-      if(!this.closed)await this.answer(peer,p,config);
+      if(!this.closed&&this.store.get('SELECT id FROM messages WHERE peer=? AND id=?',peer,p.id))await this.answer(peer,p,config);
     }).catch(e=>{if(!this.closed)this.error(e);}).finally(()=>{
       const latest=this.aiPending.get(peer);
       if(latest && --latest.count===0)this.aiPending.delete(peer);
@@ -188,6 +251,7 @@ export class Engine {
     this.aiPending.set(peer,entry);
   }
   async answer(peer,p,config){
+    if(!this.hasPeer(peer))return;
     const b={stream:p.id};let controller;
     const jobKey=peer+':'+p.id;
     const reply=p.id+'-reply';
@@ -210,6 +274,7 @@ export class Engine {
         ? dshCompletion({config,store:this.store,peer,request:p,downloads:this.downloads,job})
         : modelCompletion({config,store:this.store,peer,request:p,downloads:this.downloads,signal:controller.signal});
       for await(const delta of answer){
+        controller.signal.throwIfAborted();
         size+=Buffer.byteLength(delta);if(size>256000||seq>=8192)throw new Error('回答超过上限');
         this.store.run('UPDATE messages SET text=text || ? WHERE id=? AND peer=?',delta,reply,peer);
         const characters=Array.from(delta);for(let i=0;i<characters.length;i+=256)this.queue(peer,envelope('stream.chunk',{...b,seq:seq++,text:characters.slice(i,i+256).join('')}),false);
@@ -226,13 +291,44 @@ export class Engine {
       requests:s.all('SELECT * FROM requests'),messages:peer?s.all('SELECT * FROM (SELECT rowid AS sort,* FROM messages WHERE peer=? ORDER BY ts DESC,rowid DESC LIMIT 300) ORDER BY ts,sort',peer):[],
       transfers:peer?s.all('SELECT * FROM transfers WHERE peer=? AND hidden=0 ORDER BY ts DESC,rowid DESC LIMIT 100',peer):[],outbox:s.get('SELECT COUNT(*) AS n FROM outbox').n,errors:this.errors};
   }
+  removePeer(peer,deleteReceived){
+    for(const job of this.jobs.values())if(job.peer===peer){job.stopped=true;job.controller.abort(new Error('已停止生成'));}
+    const transfers=this.store.all('SELECT number,status,path,inbound FROM transfers WHERE peer=?',peer);
+    for(const t of transfers)if(['offered','transferring'].includes(t.status)){try{this.node.call({op:'cancelFile',peer,number:t.number});}catch{}}
+    // It may already be gone from Tox if an earlier attempt stopped halfway.
+    if(this.node.call({op:'info'}).friends.some(f=>f.peer===peer))this.node.call({op:'remove',peer});
+    this.store.transaction(()=>{for(const table of ['messages','transfers','outbox','received','chunks','requests','ai_memory','ai_cancelled','dsh_sessions','peers'])this.store.run(`DELETE FROM ${table} WHERE peer=?`,peer);});
+    this.connections.delete(peer);this.peerOfflineAt.delete(peer);this.refresh();
+    // Only our own copies are removed: upload copies always, received files when asked.
+    let failed=0;
+    for(const t of transfers){
+      if(!t.path||(t.inbound&&!deleteReceived)||this.store.get('SELECT id FROM transfers WHERE path=?',t.path))continue;
+      const folder=path.resolve(this.downloads,t.inbound?'.':'../uploads');
+      for(const file of [t.path,t.path+'.part']){
+        if(path.dirname(path.resolve(file))!==folder)continue;
+        try{
+          if(!path.relative(realpathSync(folder),path.dirname(realpathSync(file))))unlinkSync(file);
+        }catch(e){if(e.code!=='ENOENT')failed++;}
+      }
+    }
+    return {ok:true,failed};
+  }
   action(c){
     if(c.op==='snapshot')return this.snapshot(c.peer);
+    if(c.op==='networkDiagnostics')return {
+      toxVersion:this.info.toxVersion||'',connection:this.info.connection,
+      events:this.store.all("SELECT time,event,substr(peer,-8) AS peer,detail FROM network_events ORDER BY id DESC LIMIT 100"),
+    };
+    if(c.op==='retryNetwork'){
+      if(performance.now()-this.lastBootstrap<5000)return {ok:true,skipped:true};
+      this.bootstrapRound=0;this.connect('手动刷新');return {ok:true};
+    }
     if(c.op==='add'){const r=this.node.call({op:'add',address:toxAddress(c.address)});this.store.peer(r.peer,c.name||'');this.refresh();return r;}
     if(c.op==='accept'){const r=this.node.call({op:'accept',peer:c.peer});this.store.peer(r.peer);this.store.run('DELETE FROM requests WHERE peer=?',c.peer);this.refresh();return r;}
     if(c.op==='reject'){this.store.run('DELETE FROM requests WHERE peer=?',c.peer);return {ok:true};}
     if(c.op==='name'){const name=String(c.name).trim();if(!name||Buffer.byteLength(name)>128)throw new Error('名称需在 1–128 字节内');this.node.call({op:'name',name});this.name=name;return {ok:true};}
     if(!this.store.get('SELECT peer FROM peers WHERE peer=?',c.peer))throw new Error('未找到联系人');
+    if(c.op==='removePeer')return this.removePeer(c.peer,c.files===true);
     if(c.op==='chat'||c.op==='agent.request'){
       const body={text:c.text};
       if(c.op==='agent.request'){
