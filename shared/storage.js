@@ -11,11 +11,22 @@ export class Store {
       CREATE TABLE IF NOT EXISTS chunks(stream TEXT NOT NULL,peer TEXT NOT NULL,seq INTEGER NOT NULL,text TEXT NOT NULL,PRIMARY KEY(stream,peer,seq));
       CREATE TABLE IF NOT EXISTS transfers(id TEXT PRIMARY KEY,peer TEXT NOT NULL,number INTEGER NOT NULL,name TEXT NOT NULL,size INTEGER NOT NULL,done INTEGER NOT NULL DEFAULT 0,inbound INTEGER NOT NULL,status TEXT NOT NULL,path TEXT NOT NULL DEFAULT '');
       CREATE TABLE IF NOT EXISTS ai_memory(peer TEXT NOT NULL,session TEXT NOT NULL,summary TEXT NOT NULL,last_row INTEGER NOT NULL,PRIMARY KEY(peer,session));
-      CREATE TABLE IF NOT EXISTS ai_cancelled(peer TEXT NOT NULL,stream TEXT NOT NULL,PRIMARY KEY(peer,stream));`);
+      CREATE TABLE IF NOT EXISTS ai_cancelled(peer TEXT NOT NULL,stream TEXT NOT NULL,PRIMARY KEY(peer,stream));
+      CREATE TABLE IF NOT EXISTS dsh_sessions(peer TEXT NOT NULL, local_session TEXT NOT NULL, profile TEXT NOT NULL,
+        remote_session TEXT NOT NULL, reset_at INTEGER NOT NULL, PRIMARY KEY(peer,local_session,profile));`);
     const add=(table,column,type)=>{if(!this.all(`PRAGMA table_info(${table})`).some(c=>c.name===column))this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);};
     add('peers','ai_session',"TEXT NOT NULL DEFAULT 'legacy'");
     add('messages','session',"TEXT NOT NULL DEFAULT 'legacy'");
+    add('messages','ai_mode',"TEXT NOT NULL DEFAULT 'legacy'");
+    add('messages','model_input',"TEXT NOT NULL DEFAULT ''");
     add('transfers','ts','INTEGER NOT NULL DEFAULT 0');add('transfers','hidden','INTEGER NOT NULL DEFAULT 0');
+    add('transfers','completed_at','INTEGER NOT NULL DEFAULT 0');
+    add('transfers','file_id',"TEXT NOT NULL DEFAULT ''");
+    add('transfers','source_stamp',"TEXT NOT NULL DEFAULT ''");
+    add('transfers','resume_offset','INTEGER NOT NULL DEFAULT 0');
+    add('peers','allow_dsh','INTEGER NOT NULL DEFAULT 0');
+    add('peers','allow_dsh_files','INTEGER NOT NULL DEFAULT 0');
+    add('peers','allow_model_images','INTEGER NOT NULL DEFAULT 0');
     this.db.exec('PRAGMA user_version=2');
     this.db.exec("UPDATE transfers SET status='interrupted' WHERE status IN ('offered','transferring');");
   }
@@ -27,7 +38,7 @@ export class Store {
   queue(peer,p,show=true){
     this.transaction(()=>{
       this.run('INSERT OR IGNORE INTO outbox(id,peer,packet) VALUES(?,?,?)',p.id,peer,JSON.stringify(p));
-      if(show)this.run('INSERT OR IGNORE INTO messages(id,peer,direction,kind,text,status,ts,session) VALUES(?,?,?,?,?,?,?,?)',p.id,peer,'out',p.t,p.body.text,'queued',p.ts,p.body.session||'legacy');
+      if(show)this.run('INSERT OR IGNORE INTO messages(id,peer,direction,kind,text,status,ts,session,ai_mode) VALUES(?,?,?,?,?,?,?,?,?)',p.id,peer,'out',p.t,p.body.text,'queued',p.ts,p.body.session||'legacy',p.body.mode||'legacy');
     });
   }
   ack(peer,id){this.transaction(()=>{this.run('DELETE FROM outbox WHERE peer=? AND id=?',peer,id);this.run("UPDATE messages SET status='delivered' WHERE peer=? AND id=? AND direction='out' AND status IN ('queued','sending')",peer,id);});}

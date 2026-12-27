@@ -23,3 +23,12 @@ dialog{color:var(--ink);width:min(440px,calc(100% - 32px));border:1px solid var(
   .queue-hint{margin:2px 4px 0;line-height:16px;font-size:11px}
   /* Keep controls stationary between pointer-down and click, including IME focus changes. */
 }
+#model-dialog select{width:100%;min-height:44px;border:1px solid var(--line);border-radius:10px;padding:8px 10px;background:var(--white);color:var(--ink);font:inherit}
+#dsh-model-test{margin-top:8px}
+.compose-toolbar{flex-wrap:wrap}
+.mode-tabs button{white-space:nowrap}
+@media(max-width:600px){
+  .compose-toolbar{gap:2px 6px}
+  .mode-tabs{gap:2px;max-width:100%}
+  .mode-tabs button{padding-inline:7px}
+}

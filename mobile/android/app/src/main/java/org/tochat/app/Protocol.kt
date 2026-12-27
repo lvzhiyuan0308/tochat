@@ -10,6 +10,7 @@ object Protocol {
         p.getLong("ts"); val b=p.getJSONObject("body"); val t=p.getString("t")
         if(t=="chat"||t=="agent.request")check(b.getString("text").isNotBlank() && b.getString("text").toByteArray().size<=16384){"消息需在 1–16384 字节内"}
         if(t=="agent.request"&&b.has("session"))check(b.getString("session").matches(Regex("[A-Za-z0-9-]{1,80}"))){"Invalid session"}
+        if(t=="agent.request"&&b.has("mode"))check(b.optString("mode") in setOf("agent","model")){"Invalid AI mode"}
         if(t=="agent.cancel")check(b.getString("stream").length in 1..80)
         if(t=="ack")check(b.getString("id").length in 1..80)
         if(t.startsWith("stream."))check(b.getString("stream").length in 1..80)

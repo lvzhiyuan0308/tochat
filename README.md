@@ -1,8 +1,8 @@
-# ToChat 1.1.2
+# ToChat 1.2.1
 
 **P2P chat for people, devices and personal AI.**
 
-按 [分享方案](https://chatgpt.com/share/6abc623a-4dec-83ea-8fbc-010fa85de513) 实现的独立 Tox 原生 Windows / Android 应用。当前版本为 1.1.2；Windows 本地和公共 TCP 中继已自动验收，Android APK 已构建，跨端真机网络矩阵待验收。
+按 [分享方案](https://chatgpt.com/share/6abc623a-4dec-83ea-8fbc-010fa85de513) 实现的独立 Tox 原生 Windows / Android 应用。当前版本为 1.2.1；Windows 本地和公共 TCP 中继已自动验收，Android APK 已构建，跨端真机网络矩阵待验收。
 
 ## 直接运行
 
@@ -10,48 +10,61 @@
 
 双击根目录 `Start-ToChat.cmd`。使用已有 Node 22；便携包则自带 Node。会打开本机聊天界面。终端持续运行即节点在线，关闭终端则离线。
 
-已打包 `dist/ToChat-1.1.2-windows.zip`，解压后双击其中的 `Start-ToChat.cmd`。无需安装 JDK、Android SDK 或 C/C++ 编译器。
+Windows 便携包 `dist/ToChat-1.2.1-windows.zip`，解压后双击其中的 `Start-ToChat.cmd`。无需安装 JDK、Android SDK 或 C/C++ 编译器。
 
 ### Android
 
-安装 `dist/android/ToChat-1.1.2-debug.apk`（签名 Debug 包，可直接安装，Android 8.0+，ARM64/x86_64）。`release-unsigned.apk` 是未签名发布产物，不能直接安装。
+安装 `dist/android/ToChat-1.2.1-debug.apk`（签名 Debug 包，可直接安装，Android 8.0+，ARM64/x86_64）。`release-unsigned.apk` 是未签名发布产物，不能直接安装。
 
 1. 两端点击“我的身份”，分享二维码或 Tox ID。
 2. 另一端点击“添加联系人”，粘贴 ID，或选择二维码图片读取。
 3. 收到好友请求后主动接受。
 4. 联系人在线后显示 UDP 连接或 TCP 中继；可以聊天和发送文件。
 5. 对方离线时消息显示“待发送”，双方重新在线后自动送达；文件需对方在线。
-6. 收到文件主动接收，完成后点“保存副本”。Windows 弹出原生“另存为”窗口，Android 用系统保存位置选择器导出；原附件保留在应用历史中。
+6. Windows 自动接收联系人发来的文件，Android 收到文件时点击“接收”。完成后可点“保存副本”，用系统文件选择器导出。
 
 Android 设置提供实时/省电模式。实时模式会显示常驻通知。二维码目前支持从图片识别和 tox: 链接，尚未做 App 内实时摄像头扫描。
 
-## Windows 本地 AI
+## 聊天模式与 Windows 后端
 
-点击左上角齿轮 → **模型配置**，填写兼容 OpenAI 接口的服务地址、模型名称和 API 密钥，勾选启用后保存。保存立即生效，重启后保留。密钥由 Windows 当前账户 DPAPI 加密保存，表单不回显原密钥；留空保留原密钥，也可勾选清除。此配置优先于启动环境变量。正在进行的回答继续使用原配置。
+| 聊天模式 | 处理方式 |
+|---|---|
+| 普通聊天 | 消息直接发给联系人 |
+| Agent 对话 | Windows 把问题转给 DeepSeek Harness，支持 `/file` 分析原始附件 |
+| 模型对话 | Windows 调用 OpenAI 兼容接口，支持文字和图片输入 |
 
-先启动你的 OpenAI-compatible 模型服务。复用原环境的 LiteLLM 时：
+在 Windows「我的身份与设置 → 模型配置」分别保存两个后端。它们可同时启用。模型对话默认使用 `http://127.0.0.1:8082/v1`、`qwen4-35b-a3b-ud-iq4_xs`，支持图片输入，上下文长度为 131072 tokens。实际可用上下文由模型服务决定，ToChat 为输出和图片保留预算，并按文本字节数保守选择历史。模型服务密钥由 Windows DPAPI 加密保存。
+
+在联系人设置启用「允许此联系人使用我的本地 AI」。Agent 对话另需开启 DeepSeek Harness 权限。使用模型对话看图时，开启模型配置里的图片输入和联系人的图片权限。手机发送 PNG、JPEG 或 WebP 后，按接收回执在模型对话发送 `/file 附件编号 问题`，一次可引用最多三张图片，原文件总大小上限 8 MiB。后续追问在同一会话内可继续引用最近一轮保留的图片。
+
+在 Agent 对话或模型对话输入整条 `/new` 可以重置当前模式的上下文。历史消息仍可查看。新版客户端需要与新版 Windows 服务配套使用，旧版客户端仍可发送普通消息和文件。
+
+## DeepSeek Harness（Windows）
+
+本机已安装 DSH 时，在 ToChat 根目录执行以下命令。首次使用加 `-Install` 安装固定版本的 `dsh-web-service@0.10.4`。之后运行同一脚本即可启动专用 DSH 实例。
 
 ```powershell
-$env:LLM_API_KEY = '<你的模型服务密钥>'
-.\tools\start-windows.ps1 -AI -BaseURL 'http://127.0.0.1:4000/v1' -Model 'deepseek-v4-flash'
+.\tools\start-dsh.ps1 -Install
 ```
 
-Windows “联系人设置”中打开“允许此联系人使用我的本地 AI”。手机看到该设备的 AI 能力后，勾选“向此设备的 AI 提问”发送。默认不授权任何联系人。外部模型服务的费用和网络行为由你的模型服务决定。
+在 Windows 端打开「我的身份与设置 → 模型配置」，选择 **DeepSeek Harness**。默认 API 地址是 `http://127.0.0.1:31811/api/v1`。勾选「使用本机 ToChat 生成的 DSH 密钥」，点击「测试连接并获取模型」，选择模型后启用并保存。在联系人设置中分别打开本地 AI、DeepSeek Harness 和附件分析授权。
 
-也可直接设置 `LLM_BASE_URL` / `LLM_MODEL` / `LLM_API_KEY` 后运行 `npm start`。未配置模型时只提供聊天/文件。
+- 升级到新版 APK 后，在「Agent 对话」发送普通问题即可续接 DSH 上下文，发送整条 `/new` 则开启新会话。聊天模式中的同名消息是普通文本。
+- 手机用「＋」发文件，Windows 自动接收。允许该联系人使用 DSH 分析附件时，传输完成后手机会收到附件编号。在 Agent 对话发送 `/file A0123456789AB 请总结文件`，也可用逗号引用最多三份附件。只有一份近期附件时，可以用 `/file 最近 问题`。
+- Windows 将文件原始字节上传到 DSH 的独立会话目录，每份最多 8 MiB。DSH 侧附件适配器负责读 UTF-8 文本、送入原图或渲染文档。识图和文档渲染需要支持图像输入的模型，文档还需要 DSH 的 Office Kit 可用。文档渲染上限为每份 8 页或图块。
+- DSH 和它的 API 均监听本机回环地址，API 使用专用密钥。工作目录、DSH 会话和上传副本保存在 `data/`。引用附件时，内容可能由配置的模型服务接收。DSH 会话使用限制工具的专用预设。
+- 专用 DSH 实例启动时读取本机 DSH Web profile 的自定义供应商列表和凭据引用。修改日常 DSH 中的模型后，重启专用实例，再在 ToChat 中获取模型列表。若专用 profile 已单独配置模型，以该配置为准。需要使用独立凭据时，在 ToChat 的 `data/dsh/` 中配置 `.credentials.yaml`。ToChat 的 DSH API Key 由 Windows DPAPI 保护。
 
 ## 会话与附件
 
-- 发送模式分为“聊天”和“AI 对话”。AI 上下文由提供模型的 Windows 节点保存，按联系人和会话隔离；普通聊天、失败和未完成回答不进入模型上下文。
-- 最近最多 20 轮完整问答在 48 KB UTF-8 总预算内保留；较早轮次保存最多 6 KB 的有损摘要摘录，可能省略细节。摘要不是无限长期记忆，也不保证保留所有历史事实。
-- “新对话”只改变后续 AI 提问的会话，不删除历史。应用升级前的问答属于默认会话，可以继续追问。
-- “停止生成”通过 Tox 发送停止请求，已生成内容保留。尚未发送的离线问题可直接取消排队；已经送达的问题在对方恢复在线后停止。新对话与远程停止需要对方升级到 1.1.0。
-- 附件随消息排列，点击卡片展开接收、保存、重发等操作。8 MB 以内的 PNG/JPEG/GIF/WebP 完成传输后可预览；不加载外部图片。取消/中断记录可移除并撤销，原文件不删除。接收方需让发送方重发，尚无断点续传。
+- 两个 AI 模式各自保留上下文。Agent 对话由 DSH 管理历史。模型对话由 Windows 按联系人保留完整问答，并将较早轮次压缩为有损摘要。
+- “停止生成”通过 Tox 发送停止请求，已生成内容保留。尚未发送的离线问题可直接取消排队。
+- 附件随消息排列，点击卡片展开接收、保存、重发等操作。8 MB 以内的 PNG/JPEG/GIF/WebP 完成传输后可预览；不加载外部图片。取消/中断记录可移除并撤销，原文件不删除。从 1.2.1 开始，两端升级后会在重连时自动续传，原文件需仍在发送设备上。旧版本仍可正常收发文件。
 - AI 回答支持安全 Markdown、复制、回到最新消息。翻看历史时新消息不会强制滚回底部。手机输入框按内容增高，Enter 换行；桌面 Enter 发送、Shift+Enter 换行。
 
 ## 数据与配置
 
-Windows 默认 `data/windows/`：identity.tox（加密身份）、identity.key（DPAPI）、history.sqlite、downloads、uploads。`TOCHAT_DATA` 可指定独立数据目录。Android 使用应用私有 files/database 和 Keystore。重启身份不变，卸载或删除数据会丢失身份与历史。当前无跨设备历史同步、身份备份 UI 或断点续传。
+Windows 默认 `data/windows/`：identity.tox（加密身份）、identity.key（DPAPI）、history.sqlite、downloads、uploads。`TOCHAT_DATA` 可指定独立数据目录。Android 使用应用私有 files/database 和 Keystore。重启身份不变，卸载或删除数据会丢失身份与历史。当前无跨设备历史同步或身份备份 UI。
 
 `TOCHAT_NAME` 设初始设备名；名称随后可在 UI 修改。`TOCHAT_PORT` 设本机 UI 端口，默认 8788。`TOCHAT_TCP_ONLY=1` 用于禁用 UDP 的中继验收。不要同时启动同一个数据目录的两个节点。
 

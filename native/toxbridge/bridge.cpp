@@ -4,12 +4,14 @@
 #include <toxencryptsave/toxencryptsave.h>
 #include <sodium.h>
 #include <atomic>
+#include <array>
 #include <condition_variable>
 #include <deque>
 #include <filesystem>
 #include <fstream>
 #include <future>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -31,7 +33,23 @@ static std::vector<uint8_t> unhex(const std::string& s, size_t n) {
 }
 static char* result(const json& j){auto s=j.dump(-1,' ',false,json::error_handler_t::replace);auto p=new char[s.size()+1];memcpy(p,s.c_str(),s.size()+1);return p;}
 struct Task {json command; std::promise<json> response;};
-struct Transfer {fs::path path;uint64_t size=0,done=0;bool inbound=false,accepted=false;std::string name;};
+struct FileStream {
+  std::array<char, 64 * 1024> buffer;
+  std::fstream stream;
+
+  FileStream(const fs::path& path, std::ios::openmode mode) {
+    stream.rdbuf()->pubsetbuf(buffer.data(), buffer.size());
+    stream.open(path, mode | std::ios::binary);
+    if (!stream) throw std::runtime_error("Cannot open transfer file");
+  }
+};
+struct Transfer {
+  fs::path path;
+  uint64_t size=0,done=0,read_position=0;
+  bool inbound=false,accepted=false,verify_existing=false;
+  std::string name,file_id;
+  std::unique_ptr<FileStream> io;
+};
 struct Node {
   Tox* tox=nullptr;std::string profile,password;std::thread worker;std::atomic<bool> running{true};
   std::mutex mutex;std::condition_variable wake;std::deque<std::shared_ptr<Task>> tasks;std::deque<json> events;
@@ -39,6 +57,19 @@ struct Node {
   std::string key(uint32_t f){uint8_t b[TOX_PUBLIC_KEY_SIZE];Tox_Err_Friend_Get_Public_Key e;if(!tox_friend_get_public_key(tox,f,b,&e))throw std::runtime_error("Unknown friend");return hex(b,sizeof(b));}
   uint32_t friendNo(const std::string& k){auto b=unhex(k,32);Tox_Err_Friend_By_Public_Key e;auto f=tox_friend_by_public_key(tox,b.data(),&e);if(e!=TOX_ERR_FRIEND_BY_PUBLIC_KEY_OK)throw std::runtime_error("Unknown friend");return f;}
   void emit(json j){std::lock_guard<std::mutex> l(mutex);if(events.size()>4096) {running=false;return;}events.push_back(std::move(j));}
+  void fail_file(uint32_t f,uint32_t no,const std::string& reason){
+    Tox_Err_File_Control error;
+    tox_file_control(tox,f,no,TOX_FILE_CONTROL_CANCEL,&error);
+    files.erase({f,no});
+    emit({{"type","fileFailed"},{"peer",key(f)},{"number",no},{"message",reason}});
+  }
+  void progress(uint32_t f,uint32_t no,Transfer& tr,uint64_t position){
+    const auto previous=tr.done;
+    tr.done=position;
+    if(position==tr.size || position/262144!=previous/262144){
+      emit({{"type","fileProgress"},{"peer",key(f)},{"number",no},{"done",position},{"size",tr.size}});
+    }
+  }
   void save(){
     std::vector<uint8_t> plain(tox_get_savedata_size(tox)),cipher(plain.size()+TOX_PASS_ENCRYPTION_EXTRA_LENGTH);
     tox_get_savedata(tox,plain.data());Tox_Err_Encryption e;
@@ -82,23 +113,63 @@ struct Node {
       auto n=(Node*)u;Tox_Err_File_Control e;
       if(kind!=TOX_FILE_KIND_DATA || size>1024ULL*1024*1024){tox_file_control(n->tox,f,no,TOX_FILE_CONTROL_CANCEL,&e);return;}
       auto filename=fs::u8path(std::string((const char*)name,len)).filename().u8string();if(filename.empty()||filename=="."||filename=="..")filename="file";
-      n->files[{f,no}]={fs::path(),size,0,true,false,filename};n->emit({{"type","fileOffer"},{"peer",n->key(f)},{"number",no},{"name",filename},{"size",size}});
+      std::array<uint8_t,TOX_FILE_ID_LENGTH> id{};
+      Tox_Err_File_Get get_error;
+      if(!tox_file_get_file_id(n->tox,f,no,id.data(),&get_error)){
+        n->fail_file(f,no,"Cannot determine file ID");return;
+      }
+      Transfer tr;
+      tr.inbound=true;tr.size=size;tr.name=filename;tr.file_id=hex(id.data(),id.size());
+      n->emit({{"type","fileOffer"},{"peer",n->key(f)},{"number",no},{"name",filename},{"size",size},{"fileId",tr.file_id}});
+      n->files[{f,no}]=std::move(tr);
     });
     tox_callback_file_recv_control(tox,[](Tox*,uint32_t f,uint32_t no,Tox_File_Control c,void* u){auto n=(Node*)u;if(c==TOX_FILE_CONTROL_CANCEL){n->files.erase({f,no});n->emit({{"type","fileCancelled"},{"peer",n->key(f)},{"number",no}});}});
     tox_callback_file_chunk_request(tox,[](Tox*,uint32_t f,uint32_t no,uint64_t pos,size_t len,void* u){
       auto n=(Node*)u;auto it=n->files.find({f,no});if(it==n->files.end()||it->second.inbound)return;auto& tr=it->second;
       if(len==0){n->emit({{"type","fileDone"},{"peer",n->key(f)},{"number",no},{"path",tr.path.u8string()},{"inbound",false}});n->files.erase(it);return;}
-      std::ifstream in(tr.path,std::ios::binary);in.seekg(pos);std::vector<uint8_t> b(len);in.read((char*)b.data(),len);
-      if((size_t)in.gcount()!=len){Tox_Err_File_Control e;tox_file_control(n->tox,f,no,TOX_FILE_CONTROL_CANCEL,&e);n->emit({{"type","fileCancelled"},{"peer",n->key(f)},{"number",no}});n->files.erase(it);return;}
-      Tox_Err_File_Send_Chunk e;if(tox_file_send_chunk(n->tox,f,no,pos,b.data(),len,&e)){auto old=tr.done;tr.done=pos+len;if(tr.done==tr.size||tr.done/(256*1024)!=old/(256*1024))n->emit({{"type","fileProgress"},{"peer",n->key(f)},{"number",no},{"done",tr.done},{"size",tr.size}});}
+      std::array<uint8_t, 1373> bytes;
+      if(len>bytes.size()||pos>tr.size||len>tr.size-pos){n->fail_file(f,no,"Invalid file chunk");return;}
+      auto& in=tr.io->stream;
+      if(pos!=tr.read_position)in.seekg(static_cast<std::streamoff>(pos));
+      in.read(reinterpret_cast<char*>(bytes.data()),len);
+      if(static_cast<size_t>(in.gcount())!=len){n->fail_file(f,no,"Source file changed or is unreadable");return;}
+      tr.read_position=pos+len;
+      Tox_Err_File_Send_Chunk e;
+      if(!tox_file_send_chunk(n->tox,f,no,pos,bytes.data(),len,&e)){
+        n->fail_file(f,no,"Cannot send file chunk");return;
+      }
+      if(tr.done==0&&pos>0)n->emit({{"type","fileResumed"},{"peer",n->key(f)},{"number",no},{"offset",pos}});
+      n->progress(f,no,tr,tr.read_position);
     });
     tox_callback_file_recv_chunk(tox,[](Tox*,uint32_t f,uint32_t no,uint64_t pos,const uint8_t* data,size_t len,void* u){
       auto n=(Node*)u;auto it=n->files.find({f,no});if(it==n->files.end()||!it->second.accepted)return;auto& tr=it->second;
-      if(len==0){if(tr.done==tr.size){auto final=tr.path;final.replace_extension("");std::error_code ec;fs::rename(tr.path,final,ec);n->emit({{"type",ec?"fileCancelled":"fileDone"},{"peer",n->key(f)},{"number",no},{"path",final.u8string()},{"inbound",true}});}else n->emit({{"type","fileCancelled"},{"peer",n->key(f)},{"number",no}});n->files.erase(it);return;}
-      if(pos!=tr.done || pos+len>tr.size){Tox_Err_File_Control e;tox_file_control(n->tox,f,no,TOX_FILE_CONTROL_CANCEL,&e);n->files.erase(it);return;}
-      std::ofstream out(tr.path,std::ios::binary|std::ios::app);out.write((const char*)data,len);out.flush();
-      if(!out){Tox_Err_File_Control e;tox_file_control(n->tox,f,no,TOX_FILE_CONTROL_CANCEL,&e);n->emit({{"type","fileCancelled"},{"peer",n->key(f)},{"number",no}});n->files.erase(it);return;}
-      auto old=tr.done;tr.done=pos+len;if(tr.done==tr.size||tr.done/(256*1024)!=old/(256*1024))n->emit({{"type","fileProgress"},{"peer",n->key(f)},{"number",no},{"done",tr.done},{"size",tr.size}});
+      if(len==0){
+        auto& stream=tr.io->stream;
+        stream.close();
+        if(tr.done!=tr.size||stream.fail()){n->fail_file(f,no,"File incomplete or cannot be saved");return;}
+        auto final=tr.path;
+        if(!tr.verify_existing){
+          final.replace_extension("");
+          std::error_code ec;
+          if(fs::exists(final,ec)||ec){n->fail_file(f,no,"Destination exists or cannot be checked");return;}
+          fs::rename(tr.path,final,ec);
+          if(ec){n->fail_file(f,no,"Cannot finalize received file");return;}
+        }
+        n->emit({{"type","fileDone"},{"peer",n->key(f)},{"number",no},{"path",final.u8string()},{"inbound",true}});
+        n->files.erase(it);return;
+      }
+      if(pos!=tr.done||pos>tr.size||len>tr.size-pos){n->fail_file(f,no,"Invalid received file offset");return;}
+      auto& stream=tr.io->stream;
+      if(tr.verify_existing){
+        char last;
+        if(len!=1||!stream.get(last)||static_cast<uint8_t>(last)!=data[0]){
+          n->fail_file(f,no,"Completed file does not match");return;
+        }
+      }else{
+        stream.write(reinterpret_cast<const char*>(data),len);
+        if(!stream){n->fail_file(f,no,"Cannot write received file");return;}
+      }
+      n->progress(f,no,tr,pos+len);
     });
   }
   json execute(const json& c){
@@ -115,7 +186,7 @@ struct Node {
       if(!ok)throw std::runtime_error("Bootstrap failed: "+std::to_string(e));return {{"ok",true}};
     }
     if(op=="add"){
-      auto address=unhex(c.at("address"),38);auto msg=c.value("message",std::string("ToChat 好友请求"));Tox_Err_Friend_Add e;
+      auto address=unhex(c.at("address"),38);auto msg=c.value("message",std::string("ToChat 濂藉弸璇锋眰"));Tox_Err_Friend_Add e;
       auto f=tox_friend_add(tox,address.data(),(const uint8_t*)msg.data(),msg.size(),&e);if(e!=TOX_ERR_FRIEND_ADD_OK)throw std::runtime_error("Add friend failed: "+std::to_string(e));save();return {{"peer",key(f)}};
     }
     if(op=="accept"){
@@ -130,14 +201,71 @@ struct Node {
       if(!tox_friend_send_lossless_packet(tox,f,b.data(),b.size(),&e))throw std::runtime_error("Send failed: "+std::to_string(e));return {{"ok",true}};
     }
     if(op=="sendFile"){
-      auto p=fs::u8path(c.at("path").get<std::string>());if(!fs::is_regular_file(p))throw std::runtime_error("File does not exist");auto size=fs::file_size(p);if(size>1024ULL*1024*1024)throw std::runtime_error("File exceeds 1 GiB");auto name=c.value("name",p.filename().u8string());if(name.empty()||name.size()>255||name.find('/')!=std::string::npos||name.find('\\')!=std::string::npos)throw std::runtime_error("Invalid filename");Tox_Err_File_Send e;
-      auto no=tox_file_send(tox,f,TOX_FILE_KIND_DATA,size,nullptr,(const uint8_t*)name.data(),name.size(),&e);if(e!=TOX_ERR_FILE_SEND_OK)throw std::runtime_error("File send failed: "+std::to_string(e));files[{f,no}]={p,size,0,false,true,name};return {{"number",no},{"name",name},{"size",size}};
+      auto p=fs::u8path(c.at("path").get<std::string>());
+      if(!fs::is_regular_file(p))throw std::runtime_error("File does not exist");
+      const auto size=fs::file_size(p);
+      if(size>1024ULL*1024*1024)throw std::runtime_error("File exceeds 1 GiB");
+      const auto stamp=std::to_string(static_cast<int64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(fs::last_write_time(p).time_since_epoch()).count()));
+      if(c.contains("fileId")&&(c.at("size")!=size||c.at("sourceStamp")!=stamp)){
+        throw std::runtime_error("Original file changed; send it as a new attachment");
+      }
+      const auto name=c.value("name",p.filename().u8string());
+      if(name.empty()||name.size()>255||name.find('/')!=std::string::npos||name.find('\\')!=std::string::npos){
+        throw std::runtime_error("Invalid filename");
+      }
+      std::vector<uint8_t> id(TOX_FILE_ID_LENGTH);
+      if(c.contains("fileId"))id=unhex(c.at("fileId"),TOX_FILE_ID_LENGTH);
+      else randombytes_buf(id.data(),id.size());
+      Transfer tr;
+      tr.path=p;tr.size=size;tr.name=name;tr.file_id=hex(id.data(),id.size());
+      tr.io=std::make_unique<FileStream>(p,std::ios::in);
+      Tox_Err_File_Send e;
+      const auto no=tox_file_send(tox,f,TOX_FILE_KIND_DATA,size,id.data(),reinterpret_cast<const uint8_t*>(name.data()),name.size(),&e);
+      if(e!=TOX_ERR_FILE_SEND_OK)throw std::runtime_error("Send file failed: "+std::to_string(e));
+      const auto file_id=tr.file_id;
+      files[{f,no}]=std::move(tr);
+      return {{"number",no},{"name",name},{"size",size},{"fileId",file_id},{"sourceStamp",stamp}};
     }
-    uint32_t no=c.at("number");auto it=files.find({f,no});if(it==files.end())throw std::runtime_error("Transfer no longer exists");Tox_Err_File_Control e;
+    uint32_t no=c.at("number");
+    auto it=files.find({f,no});
+    if(it==files.end())throw std::runtime_error("Transfer no longer exists");
+    Tox_Err_File_Control e;
     if(op=="acceptFile"){
-      if(!it->second.inbound||it->second.accepted)throw std::runtime_error("Invalid transfer state");auto p=fs::u8path(c.at("path").get<std::string>());if(fs::exists(p))throw std::runtime_error("Destination exists");fs::create_directories(p.parent_path());auto part=p;part+=".part";if(fs::exists(part))throw std::runtime_error("Partial file exists");
-      {std::ofstream out(part,std::ios::binary|std::ios::trunc);if(!out)throw std::runtime_error("Cannot create destination");}
-      it->second.path=part;it->second.accepted=true;if(!tox_file_control(tox,f,no,TOX_FILE_CONTROL_RESUME,&e))throw std::runtime_error("Resume transfer failed");return {{"ok",true}};
+      auto& tr=it->second;
+      if(!tr.inbound||tr.accepted)throw std::runtime_error("Invalid transfer state");
+      const auto final=fs::u8path(c.at("path").get<std::string>());
+      auto part=final;part+=".part";
+      const bool resume=c.value("resume",false);
+      const bool verify=fs::exists(final);
+      uint64_t offset=0;
+      std::unique_ptr<FileStream> io;
+      if(verify){
+        if(!resume||!fs::is_regular_file(fs::symlink_status(final))||fs::file_size(final)!=tr.size){
+          throw std::runtime_error("Destination exists");
+        }
+        offset=tr.size?tr.size-1:0;
+        io=std::make_unique<FileStream>(final,std::ios::in);
+        if(!io->stream.seekg(static_cast<std::streamoff>(offset)))throw std::runtime_error("Cannot verify received file");
+      }else{
+        fs::create_directories(final.parent_path());
+        const bool partial=fs::exists(part);
+        if(partial){
+          if(!resume||!fs::is_regular_file(fs::symlink_status(part)))throw std::runtime_error("Partial file exists");
+          offset=fs::file_size(part);
+          if(offset>tr.size)throw std::runtime_error("Invalid partial file size");
+          // Tox requires seek positions to be strictly before EOF.
+          if(offset==tr.size&&offset>0){--offset;fs::resize_file(part,offset);}
+        }
+        io=std::make_unique<FileStream>(part,std::ios::out|(partial?std::ios::app:std::ios::trunc));
+      }
+      if(offset>0){
+        Tox_Err_File_Seek seek_error;
+        if(!tox_file_seek(tox,f,no,offset,&seek_error))throw std::runtime_error("Cannot seek to saved file position");
+      }
+      if(!tox_file_control(tox,f,no,TOX_FILE_CONTROL_RESUME,&e))throw std::runtime_error("Resume transfer failed");
+      tr.path=verify?final:part;tr.io=std::move(io);tr.done=offset;
+      tr.accepted=true;tr.verify_existing=verify;
+      return {{"ok",true},{"offset",offset}};
     }
     if(op=="cancelFile"){tox_file_control(tox,f,no,TOX_FILE_CONTROL_CANCEL,&e);files.erase(it);return {{"ok",true}};}
     throw std::runtime_error("Unknown operation");

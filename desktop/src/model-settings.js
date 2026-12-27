@@ -1,4 +1,9 @@
 import { spawnSync } from 'node:child_process';
+import { dshURL } from './dsh.js';
+
+export const DEFAULT_OPENAI_MODEL=Object.freeze({
+  baseURL:'http://127.0.0.1:8082/v1',model:'qwen4-35b-a3b-ud-iq4_xs',vision:true,contextWindow:131072,
+});
 
 // Secrets travel over stdin, never command arguments, and remain account-bound.
 export function protectSecret(value, decrypt=false) {
@@ -25,11 +30,28 @@ export function validateModel(c) {
 
 export function modelFromSaved(saved,decode=protectSecret) {
   if(!saved?.enabled)return null;
-  return {baseURL:saved.baseURL,model:saved.model,key:saved.protectedKey?decode(saved.protectedKey,true):''};
+  return {baseURL:saved.baseURL,model:saved.model,key:saved.protectedKey?decode(saved.protectedKey,true):'',
+    ...(saved.backend==='dsh'?{backend:'dsh',provider:saved.provider,workspace:saved.workspace}:{
+      vision:saved.vision===true,contextWindow:saved.contextWindow,
+    })};
+}
+
+export function prepareDSH(c, previous, workspace, encode=protectSecret) {
+  const saved=validateModel(c);
+  const provider=String(c.provider||'').trim();
+  if(provider.length>128 || (saved.enabled&&!provider))throw new Error('请选择 DSH 模型供应商');
+  if(saved.baseURL)saved.baseURL=dshURL(saved.baseURL);
+  const protectedKey=c.clearKey?'':c.key?encode(c.key):previous?.protectedKey||'';
+  if(saved.enabled&&!protectedKey)throw new Error('请输入 DSH API 密钥');
+  return {...saved,backend:'dsh',provider,workspace,protectedKey};
 }
 
 export function prepareModel(c,previous,encode=protectSecret) {
   const saved=validateModel(c);
+  saved.vision=c.vision===true;
+  const size=Number(c.contextWindow??previous?.contextWindow??DEFAULT_OPENAI_MODEL.contextWindow);
+  if(!Number.isSafeInteger(size)||size<8192||size>1048576)throw new Error('上下文长度须为 8192–1048576 tokens');
+  saved.contextWindow=size;
   saved.protectedKey=c.clearKey?'':c.key?encode(c.key):previous?.protectedKey||'';
   return saved;
 }

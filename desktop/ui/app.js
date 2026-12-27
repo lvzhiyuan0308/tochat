@@ -4,6 +4,13 @@ const el=(tag,className,text)=>{const e=document.createElement(tag);if(className
 let selected=null,state=null,busy=false,polling=false,lastRender='',lastContacts='',notice='',toastTimer;
 const native=!!window.ToChat;
 const modes=new Map(),openedTransfers=new Map(),savingTransfers=new Set();let activeAI=null;
+const modeOptions=[['chat','chat-mode'],['agent','agent-mode'],['model','model-mode']];
+const modeLabels={agent:'Agent',model:'模型'};
+function canUseMode(peer,mode){
+  if(mode==='chat')return true;
+  return !!peer?.capabilities.includes(mode==='agent'?'dsh-chat':'model-chat');
+}
+const currentMode=()=>modes.get(selected)||'chat';
 async function action(c){let r;if(native)r=JSON.parse(window.ToChat.request(JSON.stringify(c)));else{const response=await fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(c)});if(response.status===401)throw new Error('请从启动脚本输出的地址重新打开界面');r=await response.json();}if(r.error)throw new Error(r.error);return r;}
 function toast(text,undo){$('toast').replaceChildren(el('span','',text));if(undo){const b=el('button','secondary','撤销');b.onclick=undo;$('toast').append(b);}$('toast').hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').hidden=true,undo?8000:5000);}
 const status=c=>c===2?'UDP 连接':c===1?'TCP 中继':'离线';
@@ -12,7 +19,7 @@ const name=p=>p.name||p.peer.slice(0,8)+'…';
 const time=ts=>new Date(ts).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'});
 const sizes=n=>n<1024?n+' B':n<1024**2?(n/1024).toFixed(1)+' KB':(n/1024**2).toFixed(1)+' MB';
 function open(id){$(id).showModal();}
-function select(peer){selected=peer;$('ai-mode').checked=!!modes.get(peer);lastRender='';document.querySelector('.workspace').classList.add('selected');refresh();}
+function select(peer){selected=peer;lastRender='';document.querySelector('.workspace').classList.add('selected');refresh();}
 async function refresh(){
   if(polling)return;polling=true;
   try{state=await action({op:'snapshot',peer:selected});render();}catch(e){$('self-status').textContent='本地节点未响应';$('self-dot').className='dot';$('notice').textContent='无法读取此设备的节点状态：'+e.message;$('notice').hidden=false;}finally{polling=false;}
@@ -29,11 +36,11 @@ function render(){
   }
   const p=state.peers.find(p=>p.peer===selected);if(!p)return;
   $('composer').hidden=false;$('peer-details').hidden=false;$('peer-name').textContent=name(p);$('peer-avatar').textContent=initials(p);
-  $('peer-status').textContent=status(p.connection)+(p.capabilities.includes('agent')?' · 个人 AI 节点':' · Tox 联系人');
-  if(!p.capabilities.includes('agent'))$('ai-mode').checked=false;
+  $('peer-status').textContent=status(p.connection)+(canUseMode(p,'agent')||canUseMode(p,'model')?' · 个人 AI 节点':' · Tox 联系人');
+  if(!canUseMode(p,currentMode()))modes.set(selected,'chat');
   syncMode(p);
-  const ai=$('ai-mode').checked;
-  $('queue-hint').textContent=p.connection?(ai?'保留当前 AI 会话上下文':'消息直接发给对方'):(ai?'对方离线 · 上线后处理':'对方离线 · 消息已保留，等待重连');
+  const ai=currentMode()!=='chat';
+  $('queue-hint').textContent=p.connection?(ai?'发送 /new 重置会话 · /file 引用附件':'消息直接发给对方'):(ai?'对方离线 · 上线后处理':'对方离线 · 消息已保留，等待重连');
   $('send').textContent=p.connection?'发送':'排队';
   activeAI=[...state.messages].reverse().find(m=>m.direction==='out'&&m.kind==='agent.request'&&!['answered','failed','cancelled'].includes(m.status)&&!state.messages.some(r=>r.id===m.id+'-reply'&&['stored','error','cancelled'].includes(r.status)));
   $('stop-ai').hidden=!activeAI;$('stop-ai').disabled=!!activeAI&&(activeAI.status==='cancelling'||(!p.capabilities.includes('ai-cancel')&&activeAI.status!=='queued'));
@@ -42,14 +49,16 @@ function render(){
     const area=$('messages'),atEnd=area.scrollHeight-area.scrollTop-area.clientHeight<70||!lastRender,oldTop=area.scrollTop;
     const anchor=[...area.querySelectorAll('[data-key]')].find(e=>e.getBoundingClientRect().bottom>area.getBoundingClientRect().top);
     const anchorKey=anchor?.dataset.key,anchorOffset=anchor?anchor.getBoundingClientRect().top-area.getBoundingClientRect().top:0;
-    lastRender=messageKey;area.replaceChildren();let previous='',session=null;
+    lastRender=messageKey;area.replaceChildren();let previous='';
     const entries=[...state.messages.map(m=>({...m,entry:'message'})),...state.transfers.map(t=>({...t,entry:'file'}))].sort((a,b)=>a.ts-b.ts||(a.sort||0)-(b.sort||0));
     for(const m of entries){
       const day=m.ts?new Date(m.ts).toLocaleDateString('zh-CN'):'较早附件（升级前）';if(day!==previous){area.append(el('div','day-label',day));previous=day;}
       if(m.entry==='file'){area.append(fileCard(m,p.peer));continue;}
-      if(m.kind==='agent.request'&&m.session!==session){if(m.session&&m.session!=='legacy')area.append(el('div','session-label','新的 AI 对话'));session=m.session;}
       const row=el('div','message-row '+m.direction);row.dataset.key='message-'+m.id;const bubble=el('div','bubble'+(m.kind==='stream'?' ai':''));
-      if(m.kind==='stream'||m.kind==='agent.request')bubble.append(el('span','message-label',m.kind==='stream'?'AI 回答':'AI 提问'));
+      if(m.kind==='stream'||m.kind==='agent.request'){
+        const label=modeLabels[m.ai_mode]||'AI';
+        bubble.append(el('span','message-label',label+(m.kind==='stream'?' 回答':' 提问')));
+      }
       const text=el('div','message-text'+(m.kind==='stream'?' markdown':''));if(m.kind==='stream'&&m.text)text.append(tochatMarkdown.render(m.text));else text.textContent=m.text||'正在生成…';bubble.append(text);
       const labels={queued:m.kind==='agent.request'?'已排队 · 上线后处理':'已排队',sending:'等待对方接收',delivered:m.kind==='agent.request'?'对方已收到 · 等待处理':'对方已收到',stored:'',streaming:'回答中…',processing:'AI 已开始回答',answered:'已回答',failed:'处理失败',cancelling:'等待停止…',cancelled:'已停止',error:'回答中断'};
       const meta=el('div','message-meta'+(m.status==='error'?' error':''));meta.append(el('span','',time(m.ts)),el('span','',labels[m.status]||''));bubble.append(meta);
@@ -64,15 +73,21 @@ function render(){
   const lastError=state.errors?.at(-1);const newNotice=lastError&&Date.now()-lastError.time<30000?lastError.message:'';if(newNotice!==notice){notice=newNotice;$('notice').textContent=notice;$('notice').hidden=!notice;}
 }
 function syncMode(p){
-  const ai=$('ai-mode').checked;$('chat-mode').setAttribute('aria-pressed',String(!ai));$('assistant-mode').setAttribute('aria-pressed',String(ai));$('assistant-mode').disabled=!p?.capabilities.includes('agent');
-  $('new-session').hidden=!ai;$('new-session').disabled=!p?.capabilities.includes('ai-session');$('new-session').title=p?.capabilities.includes('ai-session')?'开始新对话，旧聊天记录仍保留':'升级对方的 ToChat 后可开始新会话';
-  $('message').placeholder=ai?'向此设备的 AI 提问…':'写下消息…';
+  const mode=currentMode();
+  for(const [value,id] of modeOptions){
+    const button=$(id);
+    button.setAttribute('aria-pressed',String(mode===value));
+    button.disabled=!canUseMode(p,value);
+    button.title=button.disabled?'对方未启用此模式，或需要更新 ToChat':'';
+  }
+  $('message').placeholder=mode==='chat'?'写下消息…':'向'+modeLabels[mode]+'提问…';
 }
 function updateLatest(){const a=$('messages');$('latest').hidden=a.scrollHeight-a.scrollTop-a.clientHeight<80;}
 async function copyText(text){try{if(native)await action({op:'copy',text});else await navigator.clipboard.writeText(text);toast('已复制');}catch{toast('复制失败，请长按文字复制');}}
 function fileCard(t,peer){
   const row=el('div','message-row '+(t.inbound?'in':'out'));row.dataset.key='file-'+t.id;const card=el('details','file-card');card.open=openedTransfers.get(t.id)??['offered','transferring'].includes(t.status);card.ontoggle=()=>openedTransfers.set(t.id,card.open);
-  const summary=el('summary'),copy=el('div','transfer-copy'),labels={offered:t.inbound?'等待接收':'等待对方接收',transferring:'正在传输',complete:'已完成',cancelled:'已取消',interrupted:'连接中断 · 请重发'};
+  const resumable=!!t.file_id&&!!state?.peers.find(p=>p.peer===peer)?.capabilities.includes('file-resume');
+  const summary=el('summary'),copy=el('div','transfer-copy'),labels={offered:t.inbound?'等待接收':'等待对方接收',transferring:t.resume_offset?'正在续传':'正在传输',complete:'已完成',cancelled:'已取消',interrupted:resumable?'连接中断 · 等待续传':'连接中断 · 请重发'};
   if(t.status==='complete'&&t.size<=8*1024*1024&&/\.(png|jpe?g|gif|webp)$/i.test(t.name)){
     const img=el('img','file-thumb');img.loading='lazy';img.alt='图片附件';img.src=(native?'/preview':'/api/preview')+'?peer='+encodeURIComponent(peer)+'&id='+encodeURIComponent(t.id);img.onerror=()=>img.remove();
     img.onclick=e=>{e.preventDefault();e.stopPropagation();$('preview-name').textContent=t.name;$('preview-image').src=img.src;open('preview-dialog');};summary.append(img);
@@ -84,16 +99,15 @@ function fileCard(t,peer){
   for(const [op,label] of t.status==='offered'&&t.inbound?[['acceptFile','接收'],['cancelFile','拒绝']]:['offered','transferring'].includes(t.status)?[['cancelFile','取消']]:[])button(label,async()=>{await action({op,peer,id:t.id});await refresh();});
   if(t.status==='complete'&&t.inbound){const b=button(savingTransfers.has(t.id)?'选择保存位置…':'保存副本',async()=>{savingTransfers.add(t.id);b.textContent='选择保存位置…';try{if(!native)toast('已打开 Windows 保存窗口');const r=await action({op:'saveFile',peer,id:t.id});if(!native)toast(r.cancelled?'已取消保存':'副本已保存至：'+r.path);}finally{savingTransfers.delete(t.id);b.textContent='保存副本';}});b.disabled=savingTransfers.has(t.id);}
   if(['cancelled','interrupted'].includes(t.status)){
-    if(!t.inbound)button('重新发送',async()=>{await action({op:'retryFile',peer,id:t.id});await refresh();toast('已重新发送');});else body.append(el('span','muted','请让对方重新发送此附件'));
+    if(!t.inbound)button(resumable&&t.status==='interrupted'?'继续传输':'重新发送',async()=>{await action({op:'retryFile',peer,id:t.id});await refresh();toast('传输已提交');});
+    else body.append(el('span','muted',resumable&&t.status==='interrupted'?'对方重新上线后会尝试续传':'请让对方重新发送此附件'));
     button('移除记录',async()=>{await action({op:'hideTransfer',peer,id:t.id});await refresh();toast('已移除附件记录，原文件仍保留',async()=>{try{await action({op:'restoreTransfer',peer,id:t.id});await refresh();toast('已恢复记录');}catch(e){toast(e.message);}});});
   }
   if(!body.childNodes.length)body.append(el('span','muted','附件已发送完成'));card.append(body);row.append(card);return row;
 }
 $('messages').onscroll=updateLatest;$('latest').onclick=()=>{$('messages').scrollTop=$('messages').scrollHeight;updateLatest();};
 window.addEventListener('resize',updateLatest);
-$('chat-mode').onclick=()=>{$('ai-mode').checked=false;modes.set(selected,false);state&&render();};
-$('assistant-mode').onclick=()=>{$('ai-mode').checked=true;modes.set(selected,true);state&&render();};
-$('new-session').onclick=async()=>{try{await action({op:'newAISession',peer:selected});await refresh();toast('已开始新的 AI 对话，旧聊天记录仍保留');}catch(e){toast(e.message);}};
+for(const [mode,id] of modeOptions)$(id).onclick=()=>{modes.set(selected,mode);state&&render();};
 $('stop-ai').onclick=async()=>{if(!activeAI)return;$('stop-ai').disabled=true;try{const r=await action({op:'cancelAI',peer:selected,id:activeAI.id});await refresh();toast(r.local?'已取消排队，此问题不会发送':state.peers.find(p=>p.peer===selected)?.connection?'已请求停止':'停止请求已排队，上线后生效');}catch(e){toast(e.message);}finally{state&&render();}};
 function resizeInput(){const input=$('message');input.style.height='auto';const minimum=parseFloat(getComputedStyle(input).minHeight)||48;input.style.height=Math.min(120,Math.max(minimum,input.scrollHeight))+'px';}
 $('message').oninput=resizeInput;
@@ -103,17 +117,134 @@ $('add').onclick=$('welcome-add').onclick=()=>{$('add-error').textContent='';ope
 $('search').oninput=()=>state&&render();$('back').onclick=()=>document.querySelector('.workspace').classList.remove('selected');
 $('add-form').onsubmit=async e=>{e.preventDefault();const button=e.submitter;button.disabled=true;try{const r=await action({op:'add',address:$('tox-address').value,name:$('contact-name').value.trim()});$('add-dialog').close();$('add-form').reset();select(r.peer);toast('好友请求已发送，等待对方接受');}catch(err){$('add-error').textContent=err.message;}finally{button.disabled=false;}};
 $('identity').onclick=()=>{if(!state)return;$('my-address').textContent=state.address;$('device-name').value=state.name;$('qr').replaceChildren();const qr=qrcode(0,'M');qr.addData('tox:'+state.address);qr.make();const wrapper=el('div');wrapper.innerHTML=qr.createSvgTag({cellSize:4,margin:2,scalable:true});wrapper.querySelector('svg').setAttribute('aria-label','我的 Tox ID 二维码');$('qr').append(wrapper);$('ai-config-info').textContent=state.aiConfigured?'模型已配置 · 需逐个授权联系人':'未配置模型';$('model-settings').hidden=native;$('android-mode').hidden=!native;$('realtime').checked=!!state.realtime;open('identity-dialog');};
-$('model-settings').onclick=async()=>{try{const c=await action({op:'modelSettings'});$('model-enabled').checked=c.enabled;$('model-base-url').value=c.baseURL;$('model-name').value=c.model;$('model-key').value='';$('model-key').placeholder=c.hasKey?'已保存，留空则保持原密钥':'无鉴权的服务可留空';$('model-key-hint').textContent=c.hasKey?'已有密钥；填写新值可以替换，留空则保留。':'密钥仅保存在此设备，不会发送给联系人。';$('model-clear-key').checked=false;$('model-error').textContent='';$('identity-dialog').close();open('model-dialog');}catch(e){toast(e.message);}};
+let modelSettings;
+let dshModelsByProvider=new Map();
+let dshCatalogRequest;
+function fillDSHModels(preferredModel=''){
+  const models=dshModelsByProvider.get($('dsh-provider').value)||[];
+  const list=$('dsh-model-list');
+  list.replaceChildren(new Option(models.length?'选择 DSH 模型':'请先选择供应商',''));
+  for(const {model,label} of models)list.add(new Option(label,model));
+  if(models.some(item=>item.model===preferredModel))list.value=preferredModel;
+  else if(models.length===1)list.value=models[0].model;
+  list.disabled=!models.length;
+}
+function fillModelSettings(){
+  dshCatalogRequest=undefined;
+  $('dsh-model-test').disabled=false;
+  const backend=$('model-backend').value;
+  const c=modelSettings[backend], dsh=backend==='dsh';
+  $('model-enabled').checked=c.enabled;
+  $('model-vision').checked=c.vision===true;
+  $('model-context').value=dsh?131072:c.contextWindow;
+  $('model-context').disabled=dsh;
+  $('model-base-url').value=c.baseURL;
+  $('model-name').value=dsh?'':c.model;
+  $('model-address-hint').textContent=dsh?'填写本机 DSH 的 API 地址，例如 http://127.0.0.1:31811/api/v1。':'填写接口根地址，例如以 /v1 结尾的地址。';
+  $('dsh-model-options').hidden=!dsh;
+  $('openai-model-options').hidden=dsh;
+  $('dsh-local-key-option').hidden=!modelSettings.hasLocalDSHKey;
+  $('dsh-local-key').checked=dsh&&!c.hasKey&&modelSettings.hasLocalDSHKey;
+  dshModelsByProvider=new Map();
+  const provider=$('dsh-provider');
+  provider.replaceChildren(new Option('先测试连接，获取供应商',''));
+  if(dsh&&c.provider){
+    dshModelsByProvider.set(c.provider,c.model?[{model:c.model,label:c.model}]:[]);
+    provider.add(new Option(c.provider,c.provider,true,true));
+  }
+  provider.disabled=!dshModelsByProvider.size;
+  fillDSHModels(c.model);
+  $('model-key').value='';
+  $('model-key').placeholder=c.hasKey?'已保存，留空保持原密钥':dsh?'输入 DSH API 密钥':'无鉴权的服务可留空';
+  $('model-key-hint').textContent='密钥仅保存在此设备，不会发送给联系人。';
+  $('model-clear-key').checked=false;
+  $('model-error').textContent='';
+}
+function modelForm(){
+  const backend=$('model-backend').value;
+  return { backend, enabled:$('model-enabled').checked, baseURL:$('model-base-url').value.trim(),
+    model:$(backend==='dsh'?'dsh-model-list':'model-name').value, provider:$('dsh-provider').value, key:$('model-key').value,
+    clearKey:$('model-clear-key').checked, useLocalKey:$('dsh-local-key').checked,
+    vision:$('model-vision').checked,contextWindow:$('model-context').valueAsNumber };
+}
+$('model-settings').onclick=async()=>{try{
+  modelSettings=await action({op:'modelSettings'});
+  $('model-backend').value=modelSettings.backend;
+  fillModelSettings();$('identity-dialog').close();open('model-dialog');
+}catch(e){toast(e.message);}};
+$('model-backend').onchange=fillModelSettings;
+$('dsh-model-test').onclick=async()=>{
+  const button=$('dsh-model-test');
+  const form=modelForm();
+  const request={};
+  const isCurrent=()=>{
+    const current=modelForm();
+    return dshCatalogRequest===request &&
+      ['backend','baseURL','key','clearKey','useLocalKey'].every(field=>current[field]===form[field]);
+  };
+  dshCatalogRequest=request;
+  button.disabled=true;
+  try{
+    const models=await action({op:'dshModels',...form});
+    if(!isCurrent())return;
+    const provider=$('dsh-provider');
+    const previous=provider.value;
+    const previousModel=$('dsh-model-list').value;
+    dshModelsByProvider=new Map();
+    for(const model of models){
+      if(!dshModelsByProvider.has(model.provider))dshModelsByProvider.set(model.provider,[]);
+      dshModelsByProvider.get(model.provider).push(model);
+    }
+    const providers=[...dshModelsByProvider.keys()].sort();
+    provider.replaceChildren(new Option('选择 DSH 供应商',''),...providers.map(id=>new Option(id,id)));
+    if(dshModelsByProvider.has(previous))provider.value=previous;
+    else if(providers.length===1)provider.value=providers[0];
+    provider.disabled=!providers.length;
+    fillDSHModels(provider.value===previous?previousModel:'');
+    $('model-error').textContent='';
+    toast('DSH 连接成功，已获取 '+providers.length+' 个供应商');
+  }catch(e){if(isCurrent())$('model-error').textContent=e.message;}
+  finally{if(dshCatalogRequest===request)button.disabled=false;}
+};
+$('dsh-provider').onchange=()=>fillDSHModels();
 $('model-key').oninput=()=>{if($('model-key').value)$('model-clear-key').checked=false;};
 $('model-clear-key').onchange=()=>{if($('model-clear-key').checked)$('model-key').value='';};
-$('model-form').onsubmit=async e=>{e.preventDefault();const button=e.submitter;button.disabled=true;$('model-error').textContent='';try{await action({op:'saveModel',enabled:$('model-enabled').checked,baseURL:$('model-base-url').value,model:$('model-name').value,key:$('model-key').value,clearKey:$('model-clear-key').checked});$('model-key').value='';await refresh();$('model-dialog').close();toast(state.aiConfigured?'模型配置已保存并启用，记得授权联系人':'配置已保存，AI 已停用');}catch(err){$('model-error').textContent=err.message;}finally{button.disabled=false;}};
-$('model-dialog').addEventListener('close',()=>{$('model-key').value='';});
+$('model-form').onsubmit=async e=>{e.preventDefault();const button=e.submitter;button.disabled=true;$('model-error').textContent='';try{await action({op:'saveModel',...modelForm()});$('model-key').value='';await refresh();$('model-dialog').close();toast(state.aiConfigured?'模型配置已保存并启用，记得授权联系人':'配置已保存，AI 已停用');}catch(err){$('model-error').textContent=err.message;}finally{button.disabled=false;}};
+$('model-dialog').addEventListener('close',()=>{$('model-key').value='';dshCatalogRequest=undefined;});
 $('copy-id').onclick=async()=>{try{if(native)await action({op:'copy',text:state.address});else await navigator.clipboard.writeText(state.address);toast('已复制 Tox ID');}catch{toast('请长按或选中上方 ID 复制');}};
 $('name-form').onsubmit=async e=>{e.preventDefault();try{await action({op:'name',name:$('device-name').value});toast('设备名称已保存');await refresh();}catch(err){toast(err.message);}};
 $('realtime').onchange=async()=>{try{await action({op:'mode',realtime:$('realtime').checked});await refresh();}catch(e){toast(e.message);}};
-$('peer-details').onclick=()=>{const p=state.peers.find(p=>p.peer===selected);$('peer-id').textContent=p.peer;$('ai-permission').hidden=!state.aiConfigured;$('allow-ai').checked=!!p.allow_ai;open('peer-dialog');};
+$('peer-details').onclick=()=>{const p=state.peers.find(p=>p.peer===selected);$('peer-id').textContent=p.peer;$('ai-permission').hidden=!state.aiConfigured;$('allow-ai').checked=!!p.allow_ai;
+  $('dsh-permission').hidden=!state.dshConfigured;$('allow-dsh').checked=!!p.allow_dsh;$('allow-dsh-files').checked=!!p.allow_dsh_files;
+  $('model-image-permission').hidden=!state.modelVision;$('allow-model-images').checked=!!p.allow_model_images;
+  $('allow-dsh-files').disabled=!p.allow_dsh;open('peer-dialog');};
+for(const [id,op] of [['allow-dsh','allowDSH'],['allow-dsh-files','allowDSHFiles'],['allow-model-images','allowModelImages']]){
+  $(id).onchange=async()=>{
+    const checkbox=$(id), allow=checkbox.checked;
+    checkbox.disabled=true;
+    try{
+      await action({op,peer:selected,allow});
+      if(id==='allow-dsh'){
+        $('allow-dsh-files').disabled=!allow;
+        if(!allow)$('allow-dsh-files').checked=false;
+      }
+      await refresh();
+    }catch(e){checkbox.checked=!allow;toast(e.message);}finally{checkbox.disabled=false;}
+  };
+}
 $('allow-ai').onchange=async()=>{try{await action({op:'allowAI',peer:selected,allow:$('allow-ai').checked});toast($('allow-ai').checked?'已授权此联系人使用 AI':'已撤销 AI 授权');await refresh();}catch(e){toast(e.message);}};
-$('composer').onsubmit=async e=>{e.preventDefault();if(busy||!selected||!$('message').value.trim())return;busy=true;$('send').disabled=true;try{await action({op:$('ai-mode').checked?'agent.request':'chat',peer:selected,text:$('message').value});$('message').value='';resizeInput();await refresh();}catch(err){toast(err.message);}finally{busy=false;$('send').disabled=false;$('message').focus();}};
+$('composer').onsubmit=async e=>{
+  e.preventDefault();
+  if(busy||!selected||!$('message').value.trim())return;
+  const mode=currentMode(),peer=selected;
+  busy=true;$('send').disabled=true;
+  try{
+    const op=mode==='chat'?'chat':'agent.request';
+    await action({op,mode,peer,text:$('message').value});
+    if(selected===peer){$('message').value='';resizeInput();}
+    await refresh();
+  }catch(err){toast(err.message);}finally{busy=false;$('send').disabled=false;$('message').focus();}
+};
 $('message').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&!matchMedia('(max-width:600px)').matches){e.preventDefault();$('composer').requestSubmit();}};
 $('attach').onclick=async()=>{if(!state.peers.find(p=>p.peer===selected)?.connection){toast('文件发送需要对方在线');return;}if(native){try{await action({op:'pickFile',peer:selected});}catch(e){toast(e.message);}}else $('file-picker').click();};
 $('file-picker').onchange=async e=>{const file=e.target.files[0];if(!file)return;$('attach').disabled=true;try{toast('正在准备文件…');const r=await (await fetch('/api/upload?peer='+encodeURIComponent(selected)+'&name='+encodeURIComponent(file.name),{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:file})).json();if(r.error)throw new Error(r.error);await refresh();}catch(err){toast(err.message);}finally{$('attach').disabled=false;e.target.value='';}};

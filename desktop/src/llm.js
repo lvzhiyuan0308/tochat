@@ -1,10 +1,16 @@
-export async function* completion({baseURL,key,model,text,messages,signal}) {
+export async function* completion({baseURL,key,model,text,messages,signal,maxTokens}) {
   const url=new URL(baseURL);if(!['http:','https:'].includes(url.protocol))throw new Error('Invalid LLM URL');
   const response=await fetch(url.href.replace(/\/$/,'')+'/chat/completions',{
-    method:'POST',headers:{'Content-Type':'application/json',...(key?{Authorization:'Bearer '+key}:{})},
-    body:JSON.stringify({model,stream:true,messages:messages||[{role:'system',content:'你是 ToChat 的个人 AI 助手，请用用户使用的语言回答。'},{role:'user',content:text}]}),signal
+    method:'POST',redirect:'error',headers:{'Content-Type':'application/json',...(key?{Authorization:'Bearer '+key}:{})},
+    body:JSON.stringify({model,stream:true,...(maxTokens?{max_tokens:maxTokens}:{}),messages:messages||[{role:'system',content:'你是 ToChat 的个人 AI 助手，请用用户使用的语言回答。'},{role:'user',content:text}]}),signal
   });
-  if(!response.ok)throw new Error('模型服务返回 HTTP '+response.status);if(!response.body)throw new Error('模型没有返回流');
+  if(!response.ok){
+    await response.body?.cancel();
+    const hasImage=messages?.some(message=>Array.isArray(message.content)&&message.content.some(part=>part.type==='image_url'));
+    const hint=hasImage&&[400,413,415,422].includes(response.status)?'，请检查模型是否支持图片输入及图片大小限制':'';
+    throw new Error('模型服务返回 HTTP '+response.status+hint);
+  }
+  if(!response.body)throw new Error('模型没有返回流');
   const decoder=new TextDecoder();let pending='',done=false,surrogate='';
   for await(const chunk of response.body){
     pending+=decoder.decode(chunk,{stream:true});if(pending.length>1024*1024)throw new Error('模型 SSE 数据过大');

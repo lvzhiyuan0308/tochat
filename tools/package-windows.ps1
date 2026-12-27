@@ -12,5 +12,7 @@ New-Item -ItemType Directory -Force "$portableRoot\licenses" | Out-Null
 Copy-Item -LiteralPath "$projectRoot\vendor\libsodium-cmake\libsodium\LICENSE" -Destination "$portableRoot\licenses\libsodium-LICENSE.txt" -Force
 Copy-Item -LiteralPath "$projectRoot\vendor\libsodium-cmake\LICENSE" -Destination "$portableRoot\licenses\libsodium-cmake-LICENSE.txt" -Force
 foreach ($name in @('package.json','package-lock.json','README.md','LICENSE','THIRD_PARTY_NOTICES.md','Start-ToChat.cmd')) { Copy-Item -LiteralPath "$projectRoot\$name" -Destination $portableRoot -Force }
-Copy-Item -LiteralPath "$projectRoot\tools\start-windows.ps1" -Destination "$portableRoot\tools" -Force
+foreach ($name in @('start-windows.ps1','start-dsh.ps1','start-dsh.mjs','tochat-dsh.patch.yml','patch-dsh-service.mjs','dsh-attachments.mjs')) {
+    Copy-Item -LiteralPath "$projectRoot\tools\$name" -Destination "$portableRoot\tools" -Force
+}
 Compress-Archive -Path "$portableRoot\*" -DestinationPath "$projectRoot\dist\ToChat-$packageVersion-windows.zip" -Force

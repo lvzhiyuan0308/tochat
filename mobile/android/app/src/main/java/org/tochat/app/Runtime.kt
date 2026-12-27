@@ -44,29 +44,85 @@ class Runtime(private val context: Context) {
     private fun event(e: JSONObject){val type=e.getString("type");val peer=e.optString("peer")
         when(type){
             "selfConnection" -> info.put("connection",e.getInt("connection"))
-            "connection" -> {connections[peer]=e.getInt("connection");if(e.getInt("connection")!=0){db.run("UPDATE outbox SET last_attempt=0 WHERE peer=?",peer);send(peer,Protocol.envelope("hello",JSONObject().put("name",name).put("capabilities",JSONArray(listOf("chat","file")))))}else db.run("UPDATE transfers SET status='interrupted' WHERE peer=? AND status IN ('offered','transferring')",peer)}
+            "connection" -> {connections[peer]=e.getInt("connection");if(e.getInt("connection")!=0){db.run("UPDATE outbox SET last_attempt=0 WHERE peer=?",peer);send(peer,Protocol.envelope("hello",JSONObject().put("name",name).put("capabilities",JSONArray(listOf("chat","file","file-resume")))))}else db.run("UPDATE transfers SET status='interrupted' WHERE peer=? AND status IN ('offered','transferring')",peer)}
             "friendRequest" -> db.run("INSERT OR REPLACE INTO requests(peer,message) VALUES(?,?)",peer,e.getString("message"))
             "name" -> db.peer(peer,e.getString("name"))
             "packet" -> fragments.read(peer,e.getString("data"))?.let { receive(peer,it) }
-            "fileOffer" -> db.run("INSERT INTO transfers(id,peer,number,name,size,inbound,status,ts) VALUES(?,?,?,?,?,?,?,?)",UUID.randomUUID().toString(),peer,e.getInt("number"),e.getString("name"),e.getLong("size"),1,"offered",System.currentTimeMillis())
+            "fileOffer" -> receiveFileOffer(peer,e)
+            "fileResumed" -> db.run("UPDATE transfers SET resume_offset=? WHERE peer=? AND number=? AND inbound=0 AND status IN ('offered','transferring')",e.getLong("offset"),peer,e.getInt("number"))
+            "fileFailed" -> {
+                db.run("UPDATE transfers SET status='interrupted' WHERE peer=? AND number=? AND status IN ('offered','transferring')",peer,e.getInt("number"))
+                error(Exception(e.optString("message")))
+            }
             "fileProgress" -> db.run("UPDATE transfers SET done=?,status='transferring' WHERE peer=? AND number=? AND status IN ('offered','transferring')",e.getLong("done"),peer,e.getInt("number"))
             "fileDone" -> db.run("UPDATE transfers SET done=size,status='complete',path=? WHERE peer=? AND number=? AND status IN ('offered','transferring')",e.getString("path"),peer,e.getInt("number"))
             "fileCancelled" -> db.run("UPDATE transfers SET status='cancelled' WHERE peer=? AND number=? AND status IN ('offered','transferring')",peer,e.getInt("number"))
             "error" -> error(Exception(e.optString("message")))
         }
     }
+    private fun hasResume(peer: String): Boolean {
+        val caps=db.first("SELECT capabilities FROM peers WHERE peer=?",peer) ?: return false
+        val list=JSONArray(caps.getString("capabilities"))
+        return (0 until list.length()).any { list.optString(it)=="file-resume" }
+    }
+
+    private fun sendFile(c: JSONObject, previous: JSONObject? = null): JSONObject {
+        if(previous!=null)c.put("fileId",previous.getString("file_id"))
+            .put("size",previous.getLong("size")).put("sourceStamp",previous.getString("source_stamp"))
+        val result=call(c)
+        if(previous!=null){
+            db.run("UPDATE transfers SET number=?,status='offered',resume_offset=0 WHERE id=?",result.getInt("number"),previous.getString("id"))
+        }else{
+            db.run("INSERT INTO transfers(id,peer,number,name,size,inbound,status,path,ts,file_id,source_stamp) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                UUID.randomUUID().toString(),c.getString("peer"),result.getInt("number"),result.getString("name"),result.getLong("size"),
+                0,"offered",c.getString("path"),System.currentTimeMillis(),result.optString("fileId"),result.optString("sourceStamp"))
+        }
+        return result
+    }
+
+    private fun resumeOutgoing(peer: String) {
+        val rows=db.rows("SELECT * FROM transfers WHERE peer=? AND inbound=0 AND status='interrupted' AND file_id<>'' AND hidden=0 ORDER BY rowid LIMIT 32",peer)
+        for(row in rows)try {
+            sendFile(command("sendFile",peer).put("path",row.getString("path")).put("name",row.getString("name")),row)
+        } catch(e: Exception){error(Exception("续传失败："+e.message))}
+    }
+
+    private fun receiveFileOffer(peer: String, event: JSONObject) {
+        val number=event.getInt("number")
+        val fileId=event.optString("fileId")
+        val name=event.getString("name")
+        val size=event.getLong("size")
+        val previous=if(fileId.isEmpty())null else db.first(
+            "SELECT * FROM transfers WHERE peer=? AND inbound=1 AND file_id=? AND size=? AND name=? AND status IN ('interrupted','complete') AND path<>'' AND hidden=0 ORDER BY rowid DESC LIMIT 1",
+            peer,fileId,size,name)
+        if(previous==null){
+            db.run("INSERT INTO transfers(id,peer,number,name,size,inbound,status,ts,file_id) VALUES(?,?,?,?,?,?,?,?,?)",
+                UUID.randomUUID().toString(),peer,number,name,size,1,"offered",System.currentTimeMillis(),fileId)
+            return
+        }
+        val id=previous.getString("id")
+        db.run("UPDATE transfers SET number=?,status='offered' WHERE id=?",number,id)
+        try { action(command("acceptFile",peer).put("id",id)) }
+        catch(e: Exception){
+            runCatching { call(command("cancelFile",peer).put("number",number)) }
+            db.run("UPDATE transfers SET status='interrupted' WHERE id=?",id)
+            error(Exception("续传失败："+e.message))
+        }
+    }
+
     private fun receive(peer: String,p: JSONObject){
         check(db.first("SELECT peer FROM peers WHERE peer=?",peer)!=null){"Unknown sender"};val b=p.getJSONObject("body");val t=p.getString("t");val id=p.getString("id")
         if(t=="ack"){db.transaction{db.run("DELETE FROM outbox WHERE id=? AND peer=?",b.getString("id"),peer);db.run("UPDATE messages SET status='delivered' WHERE id=? AND peer=? AND direction='out' AND status IN ('queued','sending')",b.getString("id"),peer)};return}
-        if(t=="hello"){db.peer(peer,b.optString("name").take(128));val caps=b.optJSONArray("capabilities")?:JSONArray();val allowed=JSONArray();for(i in 0 until caps.length())if(caps.optString(i) in listOf("chat","file","agent","llm","ai-session","ai-cancel"))allowed.put(caps.getString(i));db.run("UPDATE peers SET capabilities=? WHERE peer=?",allowed.toString(),peer);return}
+        if(t=="hello"){db.peer(peer,b.optString("name").take(128));val caps=b.optJSONArray("capabilities")?:JSONArray();val allowed=JSONArray();for(i in 0 until caps.length())if(caps.optString(i) in listOf("chat","file","agent","llm","ai-session","ai-cancel","ai-modes","dsh-chat","model-chat","model-vision","file-resume"))allowed.put(caps.getString(i));db.run("UPDATE peers SET capabilities=? WHERE peer=?",allowed.toString(),peer);if((connections[peer]?:0)!=0&&hasResume(peer))resumeOutgoing(peer);return}
         val duplicate=db.first("SELECT id FROM received WHERE id=? AND peer=?",id,peer)!=null
         if(!duplicate)db.transaction {
             db.run("INSERT INTO received VALUES(?,?,?)",id,peer,System.currentTimeMillis())
-            if(t=="chat"||t=="agent.request")db.run("INSERT OR IGNORE INTO messages(id,peer,direction,kind,text,status,ts,session) VALUES(?,?,?,?,?,?,?,?)",id,peer,"in",t,b.getString("text"),"stored",p.getLong("ts"),b.optString("session","legacy"))
+            if(t=="chat"||t=="agent.request")db.run("INSERT OR IGNORE INTO messages(id,peer,direction,kind,text,status,ts,session,ai_mode) VALUES(?,?,?,?,?,?,?,?,?)",id,peer,"in",t,b.getString("text"),"stored",p.getLong("ts"),b.optString("session","legacy"),b.optString("mode","legacy"))
             if(t.startsWith("stream.")){
                 val stream=b.getString("stream");check(db.first("SELECT id FROM messages WHERE id=? AND peer=? AND direction='out' AND kind='agent.request'",stream,peer)!=null){"Unsolicited AI stream"}
                 val reply="$stream-reply";db.run("INSERT OR IGNORE INTO messages(id,peer,direction,kind,text,status,ts) VALUES(?,?,?,?,?,?,?)",reply,peer,"in","stream","","streaming",p.getLong("ts"))
-                val request=db.first("SELECT session FROM messages WHERE id=? AND peer=?",stream,peer)!!;db.run("UPDATE messages SET session=? WHERE id=? AND peer=?",request.getString("session"),reply,peer)
+                val request=db.first("SELECT session,ai_mode FROM messages WHERE id=? AND peer=?",stream,peer)!!
+                db.run("UPDATE messages SET session=?,ai_mode=? WHERE id=? AND peer=?",request.getString("session"),request.getString("ai_mode"),reply,peer)
                 if(t=="stream.begin"||t=="stream.chunk")db.run("UPDATE messages SET status='processing' WHERE id=? AND peer=? AND status NOT IN ('cancelling','cancelled','answered')",stream,peer)
                 if(t=="stream.chunk"){
                     val size=db.first("SELECT COALESCE(SUM(length(text)),0) AS n FROM chunks WHERE stream=? AND peer=?",stream,peer)!!.getInt("n");check(size+b.getString("text").length<=256000)
@@ -108,8 +164,18 @@ class Runtime(private val context: Context) {
             return JSONObject().put("path",f.path).put("mime",mime)
         }
         if(op=="filePath"){val t=db.first("SELECT * FROM transfers WHERE id=? AND peer=? AND inbound=1 AND status='complete'",c.getString("id"),peer)?:error("文件不存在");return JSONObject().put("path",t.getString("path")).put("name",t.getString("name"))}
-        if(op=="chat"||op=="agent.request"){val body=JSONObject().put("text",c.getString("text"));if(op=="agent.request")body.put("session",db.first("SELECT ai_session FROM peers WHERE peer=?",peer)!!.getString("ai_session"));val p=Protocol.validate(Protocol.envelope(op,body));db.queue(peer,p);flush();return JSONObject().put("id",p.getString("id"))}
-        if(op=="newAISession"){val session=UUID.randomUUID().toString();db.run("UPDATE peers SET ai_session=? WHERE peer=?",session,peer);return JSONObject().put("ok",true).put("session",session)}
+        if(op=="chat"||op=="agent.request"){
+            val body=JSONObject().put("text",c.getString("text"))
+            if(op=="agent.request"){
+                val mode=c.optString("mode")
+                check(mode in setOf("agent","model")){"请选择 Agent 对话或模型对话"}
+                val session=if(mode=="agent")db.first("SELECT ai_session FROM peers WHERE peer=?",peer)!!.getString("ai_session") else "model-default"
+                body.put("mode",mode).put("session",session)
+            }
+            val p=Protocol.validate(Protocol.envelope(op,body))
+            db.queue(peer,p);flush()
+            return JSONObject().put("id",p.getString("id"))
+        }
         if(op=="cancelAI"){
             val id=c.getString("id");val request=db.first("SELECT status FROM messages WHERE id=? AND peer=? AND direction='out' AND kind='agent.request'",id,peer)?:error("未找到问题")
             check(request.getString("status") !in listOf("answered","failed","cancelled")){"此问题已结束"}
@@ -118,16 +184,35 @@ class Runtime(private val context: Context) {
             val caps=db.first("SELECT capabilities FROM peers WHERE peer=?",peer)!!.getString("capabilities");check(caps.contains("\"ai-cancel\"")){"请先升级对方的 ToChat 以支持停止生成"}
             db.queue(peer,Protocol.envelope("agent.cancel",JSONObject().put("stream",id)),false);db.run("UPDATE messages SET status='cancelling' WHERE id=? AND peer=?",id,peer);flush();return JSONObject().put("ok",true)
         }
-        if(op=="sendFile"){val r=call(c);db.run("INSERT INTO transfers(id,peer,number,name,size,inbound,status,path,ts) VALUES(?,?,?,?,?,?,?,?,?)",UUID.randomUUID().toString(),peer,r.getInt("number"),r.getString("name"),r.getLong("size"),0,"offered",c.getString("path"),System.currentTimeMillis());return r}
+        if(op=="sendFile")return sendFile(c)
         if(op in listOf("hideTransfer","restoreTransfer","retryFile")){
             val t=db.first("SELECT * FROM transfers WHERE id=? AND peer=? AND status IN ('cancelled','interrupted')",c.getString("id"),peer)?:error("只能处理已取消或中断的附件")
-            if(op=="retryFile"){check(t.getInt("inbound")==0){"请让发送方重新发送"};check((connections[peer]?:0)!=0){"对方离线，请上线后重发"};check(File(t.getString("path")).isFile){"原文件已不存在，请重新选择文件"};return action(command("sendFile",peer).put("path",t.getString("path")).put("name",t.getString("name")))}
+            if(op=="retryFile"){
+                check(t.getInt("inbound")==0){"请让发送方重新发送"}
+                check((connections[peer]?:0)!=0){"对方离线，请上线后重试"}
+                val request=command("sendFile",peer).put("path",t.getString("path")).put("name",t.getString("name"))
+                val previous=t.takeIf { it.getString("status")=="interrupted"&&it.getString("file_id").isNotEmpty()&&hasResume(peer) }
+                return sendFile(request,previous)
+            }
             db.run("UPDATE transfers SET hidden=? WHERE id=? AND peer=?",if(op=="hideTransfer")1 else 0,c.getString("id"),peer);return JSONObject().put("ok",true)
         }
         if(op=="acceptFile"||op=="cancelFile"){
             val t=db.first("SELECT * FROM transfers WHERE id=? AND peer=?",c.getString("id"),peer)?:error("传输不存在");check(t.getString("status") in listOf("offered","transferring")){"传输已结束"}
-            val dest=File(File(context.filesDir,"downloads"),t.getString("id")+"-"+File(t.getString("name")).name.replace(Regex("[<>:\"/\\\\|?*\\x00-\\x1f]"),"_"))
-            val r=call(command(op,peer).put("number",t.getInt("number")).put("path",dest.path));db.run("UPDATE transfers SET status=?,path=? WHERE id=?",if(op=="acceptFile")"transferring" else "cancelled",dest.path,t.getString("id"));return r
+            val request=command(op,peer).put("number",t.getInt("number"))
+            if(op=="cancelFile"){
+                val result=call(request)
+                db.run("UPDATE transfers SET status='cancelled' WHERE id=?",t.getString("id"))
+                return result
+            }
+            check(t.getInt("inbound")==1&&t.getString("status")=="offered"){"附件已接收或正在传输"}
+            val destination=File(File(context.filesDir,"downloads"),t.getString("id")+"-"+File(t.getString("name")).name.replace(Regex("[<>:\"/\\\\|?*\\x00-\\x1f]"),"_"))
+            val previous=t.getString("path")
+            val dest=previous.ifEmpty { destination.path }
+            db.run("UPDATE transfers SET path=? WHERE id=?",dest,t.getString("id"))
+            val result=call(request.put("path",dest).put("resume",previous.isNotEmpty()&&t.getString("file_id").isNotEmpty()))
+            val offset=result.optLong("offset")
+            db.run("UPDATE transfers SET status='transferring',done=?,resume_offset=? WHERE id=?",offset,offset,t.getString("id"))
+            return result
         }
         error("未知操作")
     }

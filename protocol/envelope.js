@@ -7,6 +7,7 @@ export function validate(p) {
   const b=p.body;
   if ((p.t==='chat'||p.t==='agent.request') && (typeof b.text!=='string'||!b.text.trim()||Buffer.byteLength(b.text)>16384)) throw new Error('Message must contain 1–16384 bytes');
   if(p.t==='agent.request'&&b.session!==undefined&&(typeof b.session!=='string'||!/^[A-Za-z0-9-]{1,80}$/.test(b.session)))throw new Error('Invalid AI session');
+  if(p.t==='agent.request'&&b.mode!==undefined&&!['agent','model'].includes(b.mode))throw new Error('Invalid AI mode');
   if(p.t==='agent.cancel'&&(typeof b.stream!=='string'||!b.stream||b.stream.length>80))throw new Error('Invalid cancellation');
   if(p.t==='ack' && (typeof b.id!=='string'||b.id.length>80))throw new Error('Invalid ACK');
   if(p.t.startsWith('stream.') && (typeof b.stream!=='string'||b.stream.length>80))throw new Error('Invalid stream');

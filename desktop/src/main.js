@@ -9,7 +9,8 @@ import { ToxNode } from './tox-node.js';
 import { profileKey } from './profile-key.js';
 import { Store } from '../../shared/storage.js';
 import { Engine } from './engine.js';
-import { modelFromSaved, prepareModel, publicModel, protectSecret } from './model-settings.js';
+import { DEFAULT_OPENAI_MODEL, modelFromSaved, prepareDSH, prepareModel, publicModel, protectSecret } from './model-settings.js';
+import { dshModels } from './dsh.js';
 import { createFileSaver } from './save-file.js';
 import { imageMime } from './file-preview.js';
 const root=fileURLToPath(new URL('../../',import.meta.url));
@@ -25,11 +26,35 @@ const fd=openSync(lock,'wx');writeFileSync(fd,String(process.pid));closeSync(fd)
 process.once('exit',()=>{try{unlinkSync(lock);}catch{}});
 const configPath=path.join(data,'settings.json');const config=existsSync(configPath)?JSON.parse(readFileSync(configPath,'utf8')):{};
 const name=config.name||process.env.TOCHAT_NAME||'我的 Windows';
-const llm=config.llm?modelFromSaved(config.llm):process.env.LLM_BASE_URL?{baseURL:process.env.LLM_BASE_URL,key:process.env.LLM_API_KEY||'',model:process.env.LLM_MODEL||'local-model'}:null;
+const llm=config.llm?modelFromSaved(config.llm):process.env.LLM_BASE_URL?{
+  baseURL:process.env.LLM_BASE_URL,key:process.env.LLM_API_KEY||'',model:process.env.LLM_MODEL||DEFAULT_OPENAI_MODEL.model,
+  vision:process.env.LLM_VISION==='1',contextWindow:Number(process.env.LLM_CONTEXT_WINDOW)||DEFAULT_OPENAI_MODEL.contextWindow,
+}:{...DEFAULT_OPENAI_MODEL,key:''};
+const dsh=modelFromSaved(config.dsh);
+const dshWorkspace=path.join(data,'dsh-workspaces');
+const managedKey=path.join(root,'data','dsh','tochat-api.key');
+const dshDefaults={baseURL:'http://127.0.0.1:31811/api/v1',provider:'',model:''};
+function dshPrevious(c){
+  if(c.useLocalKey){
+    if(String(c.baseURL||'').trim().replace(/\/$/,'')!==dshDefaults.baseURL||!existsSync(managedKey))throw new Error('仅本机 ToChat DSH 实例可使用自动生成的密钥');
+    return {protectedKey:readFileSync(managedKey,'utf8')};
+  }
+  return config.dsh;
+}
+function modelSettings(){
+  const model=publicModel(config.llm,engine.llm);
+  const openai={...model,baseURL:model.baseURL||DEFAULT_OPENAI_MODEL.baseURL,model:model.model||DEFAULT_OPENAI_MODEL.model,
+    vision:config.llm?.vision??engine.llm?.vision??DEFAULT_OPENAI_MODEL.vision,
+    contextWindow:config.llm?.contextWindow??engine.llm?.contextWindow??DEFAULT_OPENAI_MODEL.contextWindow};
+  const dsh=config.dsh;
+  return {backend:config.modelSettingsTab||config.aiBackend||'openai',openai,
+    dsh:{...dshDefaults,...publicModel(dsh,null),baseURL:dsh?.baseURL||dshDefaults.baseURL,provider:dsh?.provider||'',enabled:!!dsh?.enabled},
+    hasLocalDSHKey:existsSync(managedKey)};
+}
 function saveConfig(next){writeFileSync(configPath+'.tmp',JSON.stringify(next,null,2));renameSync(configPath+'.tmp',configPath);Object.assign(config,next);}
 const bootstrap=JSON.parse(readFileSync(path.join(root,'shared/bootstrap.json'),'utf8'));
 let engine;
-try{engine=new Engine(new ToxNode({profile:path.join(data,'identity.tox'),password:profileKey(path.join(data,'identity.key')),name,udp:process.env.TOCHAT_TCP_ONLY!=='1'}),new Store(path.join(data,'history.sqlite')),{name,downloads:path.join(data,'downloads'),llm,bootstrap});}
+try{engine=new Engine(new ToxNode({profile:path.join(data,'identity.tox'),password:profileKey(path.join(data,'identity.key')),name,udp:process.env.TOCHAT_TCP_ONLY!=='1'}),new Store(path.join(data,'history.sqlite')),{name,downloads:path.join(data,'downloads'),llm,dsh,bootstrap,autoAcceptFiles:true});}
 catch(e){console.error('ToChat 启动失败：'+e.message);console.error('首次运行请先执行 npm run build:native。');process.exit(1);}
 const timer=setInterval(()=>{try{engine.tick();}catch(e){engine.error(e);}},100);
 const saveFile=createFileSaver(engine.store,path.join(data,'downloads'));
@@ -52,11 +77,24 @@ const server=http.createServer(async(req,res)=>{
       const c=JSON.parse(raw);if(['sendFile'].includes(c.op))throw new Error('Use the file picker');
       let r;
       if(c.op==='saveFile')r=await saveFile(c);
-      else if(c.op==='modelSettings')r=publicModel(config.llm,engine.llm);
+      else if(c.op==='modelSettings')r=modelSettings();
+      else if(c.op==='dshModels'){
+        const saved=prepareDSH({...c,enabled:false},dshPrevious(c),dshWorkspace);
+        if(!saved.baseURL||!saved.protectedKey)throw new Error('请填写 DSH 地址和密钥');
+        r=await dshModels(modelFromSaved({...saved,enabled:true}));
+        if(!r.length)throw new Error('DSH 没有可选模型，请先配置供应商');
+      }
       else if(c.op==='saveModel'){
-        const previous=config.llm||{protectedKey:engine.llm?.key?protectSecret(engine.llm.key):''};
-        const saved=prepareModel(c,previous);const nextLLM=modelFromSaved(saved);
-        saveConfig({...config,llm:saved});engine.setModel(nextLLM);r=publicModel(saved,nextLLM);
+        const isDSH=c.backend==='dsh';
+        const previous=isDSH?dshPrevious(c):config.llm||{protectedKey:engine.llm?.key?protectSecret(engine.llm.key):''};
+        const saved=isDSH?prepareDSH(c,previous,dshWorkspace):prepareModel(c,previous);
+        const nextLLM=modelFromSaved(saved);
+        if(isDSH&&nextLLM){
+          const models=await dshModels(nextLLM);
+          if(!models.some(m=>m.provider===saved.provider&&m.model===saved.model))throw new Error('DSH 模型不在可用列表中');
+        }
+        saveConfig({...config,modelSettingsTab:isDSH?'dsh':'openai',[isDSH?'dsh':'llm']:saved});
+        engine.setModel(isDSH?'dsh':'openai',nextLLM);r=modelSettings();
       }else r=engine.action(c);
       if(c.op==='name')saveConfig({...config,name:engine.name});
       res.setHeader('Content-Type','application/json');res.end(JSON.stringify(r));return;

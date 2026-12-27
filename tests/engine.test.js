@@ -10,9 +10,15 @@ const peer='A'.repeat(64);
 class FakeNode {constructor(){this.sent=[];}call(c){if(c.op==='info')return {address:'id',connection:2,friends:[{peer,name:'Friend',connection:0}]};if(c.op==='send')this.sent.push(JSON.parse(c.data));return {ok:true};}poll(){return [];}close(){}}
 test('changing model configuration updates local status and announces capabilities to online peers',()=>{
   const node=new FakeNode();const engine=new Engine(node,new Store(':memory:'),{name:'Test',downloads:'.'});
-  engine.connections.set(peer,2);engine.setModel({baseURL:'http://localhost/v1',model:'test',key:''});
-  assert.equal(engine.snapshot().aiConfigured,true);assert.ok(node.sent.at(-1).body.capabilities.includes('agent'));
-  engine.setModel(null);assert.equal(engine.snapshot().aiConfigured,false);assert.ok(!node.sent.at(-1).body.capabilities.includes('agent'));engine.close();
+  engine.connections.set(peer,2);
+  engine.setModel('openai',{baseURL:'http://localhost/v1',model:'test',key:'',vision:true});
+  engine.setModel('dsh',{baseURL:'http://localhost/api/v1',model:'harness',backend:'dsh'});
+  assert.equal(engine.snapshot().aiConfigured,true);
+  assert.ok(['model-chat','model-vision','dsh-chat'].every(cap=>node.sent.at(-1).body.capabilities.includes(cap)));
+  engine.setModel('openai',null);
+  assert.ok(node.sent.at(-1).body.capabilities.includes('dsh-chat'));
+  assert.ok(!node.sent.at(-1).body.capabilities.includes('model-chat'));
+  engine.setModel('dsh',null);assert.equal(engine.snapshot().aiConfigured,false);engine.close();
 });
 test('outbox survives restart and waits for an application ACK from the correct peer',()=>{
   const dir=mkdtempSync(path.join(tmpdir(),'tochat-test-'));let store=new Store(path.join(dir,'db'));let node=new FakeNode();let engine=new Engine(node,store,{name:'Test',downloads:dir});
@@ -24,12 +30,12 @@ test('duplicate incoming messages are committed once and acknowledged again',()=
   const store=new Store(':memory:');const node=new FakeNode();const engine=new Engine(node,store,{name:'Test',downloads:'.'});const p=envelope('chat',{text:'hi'});engine.receive(peer,p);engine.receive(peer,p);assert.equal(store.all('SELECT * FROM messages').length,1);assert.equal(node.sent.filter(p=>p.t==='ack').length,2);engine.close();
 });
 test('reassembles AI chunks arriving after the end marker and rejects unsolicited streams',()=>{
-  const store=new Store(':memory:');const node=new FakeNode();const engine=new Engine(node,store,{name:'Test',downloads:'.'});const {id}=engine.action({op:'agent.request',peer,text:'hello'});
+  const store=new Store(':memory:');const node=new FakeNode();const engine=new Engine(node,store,{name:'Test',downloads:'.'});const {id}=engine.action({op:'agent.request',peer,mode:'model',text:'hello'});
   engine.receive(peer,envelope('stream.end',{stream:id,total:2}));engine.receive(peer,envelope('stream.chunk',{stream:id,seq:1,text:'世界'}));assert.equal(store.get("SELECT status FROM messages WHERE kind='stream'").status,'streaming');engine.receive(peer,envelope('stream.chunk',{stream:id,seq:0,text:'你好'}));assert.equal(store.get("SELECT text FROM messages WHERE kind='stream'").text,'你好世界');assert.equal(store.get("SELECT status FROM messages WHERE kind='stream'").status,'stored');
   assert.throws(()=>engine.receive(peer,envelope('stream.chunk',{stream:'unknown',seq:0,text:'x'})));engine.close();
 });
 test('AI is denied until a friend is explicitly authorized',async()=>{
-  const store=new Store(':memory:');const engine=new Engine(new FakeNode(),store,{name:'Test',downloads:'.',llm:{baseURL:'http://127.0.0.1:1',model:'test'}});const p=envelope('agent.request',{text:'hello'});engine.receive(peer,p);await new Promise(r=>setImmediate(r));const out=store.all('SELECT packet FROM outbox').map(r=>JSON.parse(r.packet));assert.equal(out.length,1);assert.equal(out[0].t,'stream.error');assert.match(out[0].body.text,/尚未授权/);engine.close();
+  const store=new Store(':memory:');const engine=new Engine(new FakeNode(),store,{name:'Test',downloads:'.',llm:{baseURL:'http://127.0.0.1:1',model:'test'}});const p=envelope('agent.request',{mode:'model',text:'hello'});engine.receive(peer,p);await new Promise(r=>setImmediate(r));const out=store.all('SELECT packet FROM outbox').map(r=>JSON.parse(r.packet));assert.equal(out.length,1);assert.equal(out[0].t,'stream.error');assert.match(out[0].body.text,/尚未授权/);engine.close();
 });
 test('failed transfer records may be hidden and restored without deleting source files or active transfers',()=>{
   const s=new Store(':memory:'),e=new Engine(new FakeNode(),s,{name:'Test',downloads:'.'});

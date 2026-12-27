@@ -40,7 +40,9 @@ Windows 通过本机配置的 OpenAI-compatible `/chat/completions` SSE 接口�
 
 ## 文件
 
-原生 Tox file API，不经聊天 envelope。接收方主动接受，内部随机 UUID 前缀隔离路径；先写 `.part`，长度完整且结束后才改名。支持拒绝、取消、进度和保存副本。上限 1 GiB。文件离线不会进入消息 outbox；断线/重启明确标记 interrupted，由用户重新发送；0.1 无断点续传。
+文件通过原生 Tox file API 传输。Windows 自动接收，Android 首次接收需要用户确认。每次传输复用一个文件句柄，并使用 64 KiB 缓冲。接收端先写 `.part`，关闭写入流且确认长度完整后才改名。单文件上限为 1 GiB。
+
+两端交换 `file-resume` 能力后，断线或重启时标记中断的出站任务在重连后携带原 Tox 文件 ID 重新发起。接收端按联系人、文件 ID、文件名和大小匹配记录，取磁盘上的实际字节数，然后通过 Tox seek 请求发送方从该位置继续。发送端恢复前检查原文件大小及修改时间。用户取消的任务不会自动续传。
 
 ## Android 生命周期
 

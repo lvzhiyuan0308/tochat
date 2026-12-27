@@ -1,13 +1,17 @@
 import { randomUUID } from 'node:crypto';
+import { statfsSync } from 'node:fs';
 import path from 'node:path';
 import { envelope, packets, Reassembler, toxAddress, validate } from '../../protocol/envelope.js';
-import { completion } from './llm.js';
-import { conversation } from './conversation.js';
-const AI_CAPS=['chat','file','agent','llm','ai-session','ai-cancel'];
+import { attachmentCode, dshCompletion } from './dsh.js';
+import { modelCompletion } from './model-chat.js';
+const CHAT_CAPS=['chat','file','ai-modes','file-resume'];
+const AI_CAPS=[...CHAT_CAPS,'agent','llm','ai-session','ai-cancel','dsh-chat','model-chat','model-vision'];
 export class Engine {
-  constructor(node,store,{name,downloads,llm=null,bootstrap=[]}) {
-    this.node=node;this.store=store;this.name=name;this.downloads=downloads;this.llm=llm;this.bootstrap=bootstrap;
+  constructor(node,store,{name,downloads,llm=null,dsh=null,bootstrap=[],autoAcceptFiles=false}) {
+    this.node=node;this.store=store;this.name=name;this.downloads=downloads;this.llm=llm;this.dsh=dsh;this.bootstrap=bootstrap;
+    this.autoAcceptFiles=autoAcceptFiles;
     this.reassembler=new Reassembler();this.jobs=new Map();this.errors=[];this.connections=new Map();this.closed=false;this.lastBootstrap=0;
+    this.aiPending=new Map();
     this.refresh();this.connect();
     // Previous requests must get an explicit terminal reply after a crash.
     for(const m of store.all("SELECT * FROM messages WHERE direction='in' AND kind='agent.request' AND status='processing'")){
@@ -15,9 +19,18 @@ export class Engine {
     }
   }
   error(e){this.errors.push({time:Date.now(),message:e.message||String(e)});if(this.errors.length>10)this.errors.shift();}
-  setModel(llm){
-    this.llm=llm;
-    for(const [peer,connection] of this.connections)if(connection){try{this.send(peer,envelope('hello',{name:this.name,capabilities:llm?AI_CAPS:['chat','file']}));}catch(e){this.error(e);}}
+  capabilities(){
+    const caps=[...CHAT_CAPS];
+    if(this.llm||this.dsh)caps.push('ai-cancel');
+    if(this.llm)caps.push('model-chat');
+    if(this.llm?.vision)caps.push('model-vision');
+    if(this.dsh)caps.push('dsh-chat');
+    return caps;
+  }
+  setModel(mode,config){
+    if(mode==='dsh')this.dsh=config;
+    else this.llm=config;
+    for(const [peer,connection] of this.connections)if(connection){try{this.send(peer,envelope('hello',{name:this.name,capabilities:this.capabilities()}));}catch(e){this.error(e);}}
   }
   refresh(){this.info=this.node.call({op:'info'});for(const f of this.info.friends){this.connections.set(f.peer,f.connection);this.store.peer(f.peer,f.name);}}
   connect(){this.lastBootstrap=Date.now();for(const n of this.bootstrap){try{this.node.call({op:'bootstrap',host:n.host,key:n.key,port:n.port});for(const port of n.tcpPorts||[])this.node.call({op:'bootstrap',host:n.host,key:n.key,port,tcp:true});}catch(e){this.error(e);}}}
@@ -37,7 +50,7 @@ export class Engine {
     if(e.type==='selfConnection'){this.info.connection=e.connection;return;}
     if(e.type==='connection'){
       this.connections.set(e.peer,e.connection);
-      if(e.connection){this.store.run('UPDATE outbox SET last_attempt=0 WHERE peer=?',e.peer);this.send(e.peer,envelope('hello',{name:this.name,capabilities:this.llm?AI_CAPS:['chat','file']}));}
+      if(e.connection){this.store.run('UPDATE outbox SET last_attempt=0 WHERE peer=?',e.peer);this.send(e.peer,envelope('hello',{name:this.name,capabilities:this.capabilities()}));}
       else {for(const t of this.store.all("SELECT * FROM transfers WHERE peer=? AND status IN ('offered','transferring')",e.peer))this.store.run("UPDATE transfers SET status='interrupted' WHERE id=?",t.id);}
       return;
     }
@@ -45,26 +58,95 @@ export class Engine {
     if(e.type==='friendRequest'){this.store.run('INSERT OR REPLACE INTO requests(peer,message) VALUES(?,?)',e.peer,e.message);return;}
     if(e.type==='packet'){const p=this.reassembler.read(e.peer,e.data);if(p)this.receive(e.peer,p);return;}
     if(e.type==='error'){this.error(e.message);return;}
-    if(e.type==='fileOffer'){this.store.run('INSERT INTO transfers(id,peer,number,name,size,inbound,status,ts) VALUES(?,?,?,?,?,?,?,?)',randomUUID(),e.peer,e.number,e.name,e.size,1,'offered',Date.now());return;}
+    if(e.type==='fileOffer'){this.receiveFileOffer(e);return;}
+    if(e.type==='fileResumed')this.store.run("UPDATE transfers SET resume_offset=? WHERE peer=? AND number=? AND inbound=0 AND status IN ('offered','transferring')",e.offset,e.peer,e.number);
     if(e.type==='fileProgress')this.store.run("UPDATE transfers SET done=?,status='transferring' WHERE peer=? AND number=? AND status IN ('offered','transferring')",e.done,e.peer,e.number);
-    if(e.type==='fileDone')this.store.run("UPDATE transfers SET done=size,status='complete',path=? WHERE peer=? AND number=? AND status IN ('offered','transferring')",e.path,e.peer,e.number);
+    if(e.type==='fileDone'){
+      const transfer=this.store.get("SELECT id,name,inbound FROM transfers WHERE peer=? AND number=? AND status IN ('offered','transferring')",e.peer,e.number);
+      if(!transfer)return;
+      this.store.run("UPDATE transfers SET done=size,status='complete',path=?,completed_at=? WHERE id=?",e.path,Date.now(),transfer.id);
+      const auth=this.store.get('SELECT allow_ai,allow_dsh,allow_dsh_files,allow_model_images FROM peers WHERE peer=?',e.peer);
+      const agentFiles=this.dsh&&auth?.allow_ai&&auth.allow_dsh&&auth.allow_dsh_files;
+      const modelImages=this.llm?.vision&&auth?.allow_ai&&auth.allow_model_images&&/\.(png|jpe?g|webp)$/i.test(transfer.name);
+      if(transfer.inbound&&(agentFiles||modelImages)){
+        const code=attachmentCode(transfer.id);
+        const modes=agentFiles&&modelImages?'Agent 对话或模型对话':agentFiles?'Agent 对话':'模型对话';
+        this.queue(e.peer,envelope('chat',{text:'已接收 '+transfer.name+'。在'+modes+'中发送 /file '+code+' 你的问题。'}));
+      }
+    }
     if(e.type==='fileCancelled')this.store.run("UPDATE transfers SET status='cancelled' WHERE peer=? AND number=? AND status IN ('offered','transferring')",e.peer,e.number);
+    if(e.type==='fileFailed'){
+      this.store.run("UPDATE transfers SET status='interrupted' WHERE peer=? AND number=? AND status IN ('offered','transferring')",e.peer,e.number);
+      this.error(new Error(e.message));
+    }
+  }
+  receiveFileOffer({peer,number,name,size,fileId=''}){
+    const previous=fileId&&this.store.get(`SELECT * FROM transfers WHERE peer=? AND inbound=1 AND file_id=?
+      AND size=? AND name=? AND status IN ('interrupted','complete') AND path<>'' AND hidden=0 ORDER BY rowid DESC LIMIT 1`,
+      peer,fileId,size,name);
+    const id=previous?.id||randomUUID();
+    if(previous){
+      this.store.run("UPDATE transfers SET number=?,status='offered' WHERE id=?",number,id);
+    }else{
+      this.store.run('INSERT INTO transfers(id,peer,number,name,size,inbound,status,ts,file_id) VALUES(?,?,?,?,?,?,?,?,?)',
+        id,peer,number,name,size,1,'offered',Date.now(),fileId);
+    }
+    if(!this.autoAcceptFiles&&!previous)return;
+    try{
+      const disk=statfsSync(this.downloads,{bigint:true});
+      const {remaining}=this.store.get("SELECT COALESCE(SUM(size-done),0) AS remaining FROM transfers WHERE inbound=1 AND status='transferring'");
+      if(BigInt(size-(previous?.done||0))+BigInt(remaining)>disk.bavail*disk.bsize)throw new Error('下载目录所在磁盘空间不足');
+      this.action({op:'acceptFile',peer,id});
+    }catch(err){
+      try{this.node.call({op:'cancelFile',peer,number});}catch{}
+      this.store.run("UPDATE transfers SET status='interrupted' WHERE id=?",id);
+      this.error(new Error('自动接收附件失败：'+err.message));
+    }
+  }
+  resumeOutgoing(peer){
+    const rows=this.store.all(`SELECT * FROM transfers WHERE peer=? AND inbound=0
+      AND status='interrupted' AND file_id<>'' AND hidden=0 ORDER BY rowid LIMIT 32`,peer);
+    for(const transfer of rows){
+      try{this.sendFile({peer,path:transfer.path,name:transfer.name},transfer);}
+      catch(e){this.error(new Error('续传失败：'+e.message));}
+    }
+  }
+  sendFile({peer,path:source,name},previous){
+    const command={op:'sendFile',peer,path:source,name};
+    if(previous)Object.assign(command,{fileId:previous.file_id,sourceStamp:previous.source_stamp,size:previous.size});
+    const result=this.node.call(command);
+    if(previous){
+      this.store.run("UPDATE transfers SET number=?,status='offered',resume_offset=0 WHERE id=?",result.number,previous.id);
+    }else{
+      this.store.run('INSERT INTO transfers(id,peer,number,name,size,inbound,status,path,ts,file_id,source_stamp) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+        randomUUID(),peer,result.number,result.name,result.size,0,'offered',source,Date.now(),result.fileId||'',result.sourceStamp||'');
+    }
+    return result;
   }
   receive(peer,p){
     const s=this.store,b=p.body;
     if(!s.get('SELECT peer FROM peers WHERE peer=?',peer))throw new Error('Unknown sender');
     if(p.t==='ack'){s.ack(peer,b.id);return;}
-    if(p.t==='hello'){s.peer(peer,typeof b.name==='string'?b.name.slice(0,128):'');s.run('UPDATE peers SET capabilities=? WHERE peer=?',JSON.stringify(Array.isArray(b.capabilities)?b.capabilities.filter(x=>AI_CAPS.includes(x)):[]),peer);return;}
+    if(p.t==='hello'){
+      const caps=Array.isArray(b.capabilities)?b.capabilities.filter(x=>AI_CAPS.includes(x)):[];
+      s.peer(peer,typeof b.name==='string'?b.name.slice(0,128):'');
+      s.run('UPDATE peers SET capabilities=? WHERE peer=?',JSON.stringify(caps),peer);
+      if(caps.includes('file-resume')&&this.connections.get(peer))this.resumeOutgoing(peer);
+      return;
+    }
     const duplicate=s.get('SELECT id FROM received WHERE id=? AND peer=?',p.id,peer);
+    // Reserve independent history keys even if a peer supplies the other mode's session ID.
+    if(p.t==='agent.request'&&b.mode==='model')p={...p,body:{...b,session:'model-default'}};
+    const session=p.body.session||'legacy';
     if(!duplicate)s.transaction(()=>{
       s.run('INSERT INTO received VALUES(?,?,?)',p.id,peer,Date.now());
       if(p.t==='agent.cancel')s.run('INSERT OR IGNORE INTO ai_cancelled(peer,stream) VALUES(?,?)',peer,b.stream);
-      if(p.t==='chat'||p.t==='agent.request')s.run('INSERT OR IGNORE INTO messages(id,peer,direction,kind,text,status,ts,session) VALUES(?,?,?,?,?,?,?,?)',p.id,peer,'in',p.t,b.text,p.t==='agent.request'?'processing':'stored',p.ts,b.session||'legacy');
+      if(p.t==='chat'||p.t==='agent.request')s.run('INSERT OR IGNORE INTO messages(id,peer,direction,kind,text,status,ts,session,ai_mode) VALUES(?,?,?,?,?,?,?,?,?)',p.id,peer,'in',p.t,b.text,p.t==='agent.request'?'processing':'stored',p.ts,session,b.mode||'legacy');
       if(p.t.startsWith('stream.')){
-        const request=s.get("SELECT id,session FROM messages WHERE peer=? AND id=? AND direction='out' AND kind='agent.request'",peer,b.stream);
+        const request=s.get("SELECT id,session,ai_mode FROM messages WHERE peer=? AND id=? AND direction='out' AND kind='agent.request'",peer,b.stream);
         if(!request)throw new Error('Unsolicited AI stream');
         s.run('INSERT OR IGNORE INTO messages(id,peer,direction,kind,text,status,ts) VALUES(?,?,?,?,?,?,?)',b.stream+'-reply',peer,'in','stream','', 'streaming',p.ts);
-        s.run('UPDATE messages SET session=? WHERE id=? AND peer=?',request.session,b.stream+'-reply',peer);
+        s.run('UPDATE messages SET session=?,ai_mode=? WHERE id=? AND peer=?',request.session,request.ai_mode,b.stream+'-reply',peer);
         if(p.t==='stream.begin'||p.t==='stream.chunk')s.run("UPDATE messages SET status='processing' WHERE id=? AND peer=? AND status NOT IN ('cancelling','cancelled','answered')",b.stream,peer);
         if(p.t==='stream.chunk'){
           const size=s.get('SELECT COALESCE(SUM(length(text)),0) AS n FROM chunks WHERE stream=? AND peer=?',b.stream,peer).n;if(size+b.text.length>256000)throw new Error('AI response too long');
@@ -81,21 +163,53 @@ export class Engine {
       }
     });
     try{this.send(peer,envelope('ack',{id:p.id}));}catch(e){this.error(e);}
-    if(!duplicate&&p.t==='agent.cancel'){const job=this.jobs.get(b.stream);if(job?.peer===peer){job.stopped=true;job.controller.abort(new Error('已停止生成'));}}
-    if(!duplicate&&p.t==='agent.request')this.answer(peer,p).catch(e=>this.error(e));
+    if(!duplicate&&p.t==='agent.cancel'){
+      const job=this.jobs.get(peer+':'+b.stream);
+      if(job?.peer===peer){job.stopped=true;job.controller.abort(new Error('已停止生成'));}
+    }
+    if(!duplicate&&p.t==='agent.request')this.dispatchAnswer(peer,p);
   }
-  async answer(peer,p){
+  dispatchAnswer(peer,p){
+    const pending=this.aiPending.get(peer);
+    if((pending?.count||0)>=4){
+      this.queue(peer,envelope('stream.error',{stream:p.id,text:'待处理的 AI 问题过多，请稍后重试'}),false);
+      this.store.run("UPDATE messages SET status='stored' WHERE id=? AND peer=?",p.id,peer);
+      return;
+    }
+    const entry={count:(pending?.count||0)+1};
+    entry.tail=(pending?.tail||Promise.resolve()).then(async()=>{
+      const mode=p.body.mode;
+      const config=mode==='agent'?this.dsh:mode==='model'?this.llm:null;
+      if(!this.closed)await this.answer(peer,p,config);
+    }).catch(e=>{if(!this.closed)this.error(e);}).finally(()=>{
+      const latest=this.aiPending.get(peer);
+      if(latest && --latest.count===0)this.aiPending.delete(peer);
+    });
+    this.aiPending.set(peer,entry);
+  }
+  async answer(peer,p,config){
     const b={stream:p.id};let controller;
+    const jobKey=peer+':'+p.id;
     const reply=p.id+'-reply';
     this.store.run('INSERT OR IGNORE INTO messages(id,peer,direction,kind,text,status,ts) VALUES(?,?,?,?,?,?,?)',reply,peer,'out','stream','','streaming',Date.now());
-    this.store.run('UPDATE messages SET session=? WHERE id=? AND peer=?',p.body.session||'legacy',reply,peer);
+    this.store.run('UPDATE messages SET session=?,ai_mode=? WHERE id=? AND peer=?',p.body.session||'legacy',p.body.mode||'legacy',reply,peer);
     try{
-      if(!this.llm)throw new Error('此节点未配置本地模型');if(!this.store.get('SELECT allow_ai FROM peers WHERE peer=?',peer)?.allow_ai)throw new Error('此节点尚未授权你使用 AI');
+      if(!p.body.mode)throw new Error('旧版 AI 对话已停用，请更新 ToChat 后选择 Agent 对话或模型对话');
+      if(!config)throw new Error(p.body.mode==='agent'?'此节点未启用 DeepSeek Harness':'此节点未启用 OpenAI 兼容模型');
+      const auth=this.store.get('SELECT allow_ai,allow_dsh FROM peers WHERE peer=?',peer);
+      if(!auth?.allow_ai)throw new Error('此节点尚未授权你使用 AI');
+      if(p.body.mode==='agent'&&!auth.allow_dsh)throw new Error('此节点尚未授权你使用 DeepSeek Harness');
       if(this.store.get('SELECT stream FROM ai_cancelled WHERE peer=? AND stream=?',peer,p.id))throw new Error('已停止生成');
       if(this.jobs.size>=2||[...this.jobs.values()].some(j=>j.peer===peer))throw new Error('AI 正在处理其他问题，请稍后重试');
-      controller=new AbortController();const timeout=setTimeout(()=>controller.abort(),120000);this.jobs.set(p.id,{peer,controller,timeout});
+      controller=new AbortController();
+      const timeout=setTimeout(()=>controller.abort(new Error('AI 回答超时')),p.body.mode==='agent'?240000:120000);
+      const job={peer,controller,timeout};
+      this.jobs.set(jobKey,job);
       this.queue(peer,envelope('stream.begin',b),false);let seq=0,size=0;
-      for await(const delta of completion({...this.llm,messages:conversation(this.store,peer,p),signal:controller.signal})){
+      const answer=p.body.mode==='agent'
+        ? dshCompletion({config,store:this.store,peer,request:p,downloads:this.downloads,job})
+        : modelCompletion({config,store:this.store,peer,request:p,downloads:this.downloads,signal:controller.signal});
+      for await(const delta of answer){
         size+=Buffer.byteLength(delta);if(size>256000||seq>=8192)throw new Error('回答超过上限');
         this.store.run('UPDATE messages SET text=text || ? WHERE id=? AND peer=?',delta,reply,peer);
         const characters=Array.from(delta);for(let i=0;i<characters.length;i+=256)this.queue(peer,envelope('stream.chunk',{...b,seq:seq++,text:characters.slice(i,i+256).join('')}),false);
@@ -103,11 +217,11 @@ export class Engine {
       }
       this.queue(peer,envelope('stream.end',{...b,total:seq}),false);
       this.store.run("UPDATE messages SET status='stored' WHERE id=? AND peer=?",reply,peer);
-    }catch(e){if(!this.closed){const cancelled=e.message==='已停止生成'||this.jobs.get(p.id)?.stopped;const text=cancelled?'已停止生成':e.message;this.queue(peer,envelope('stream.error',{...b,text,cancelled:!!cancelled}),false);this.store.run("UPDATE messages SET status=?,text=text || ? WHERE id=? AND peer=?",cancelled?'cancelled':'error','\n'+text,reply,peer);}}
-    finally{const job=this.jobs.get(p.id);if(job)clearTimeout(job.timeout);this.jobs.delete(p.id);if(!this.closed)this.store.run("UPDATE messages SET status='stored' WHERE id=? AND peer=?",p.id,peer);}
+    }catch(e){if(!this.closed){const cancelled=e.message==='已停止生成'||this.jobs.get(jobKey)?.stopped;const text=cancelled?'已停止生成':e.message;this.queue(peer,envelope('stream.error',{...b,text,cancelled:!!cancelled}),false);this.store.run("UPDATE messages SET status=?,text=text || ? WHERE id=? AND peer=?",cancelled?'cancelled':'error','\n'+text,reply,peer);}}
+    finally{if(controller){clearTimeout(this.jobs.get(jobKey)?.timeout);this.jobs.delete(jobKey);}if(!this.closed)this.store.run("UPDATE messages SET status='stored' WHERE id=? AND peer=?",p.id,peer);}
   }
   snapshot(peer){
-    const s=this.store;return {platform:'windows',name:this.name,address:this.info.address,connection:this.info.connection,aiConfigured:!!this.llm,
+    const s=this.store;return {platform:'windows',name:this.name,address:this.info.address,connection:this.info.connection,aiConfigured:!!(this.llm||this.dsh),dshConfigured:!!this.dsh,modelVision:!!this.llm?.vision,
       peers:s.all('SELECT * FROM peers ORDER BY name').map(p=>({...p,capabilities:JSON.parse(p.capabilities),connection:this.connections.get(p.peer)||0,...s.get('SELECT text AS preview,ts FROM messages WHERE peer=? ORDER BY ts DESC LIMIT 1',p.peer)})),
       requests:s.all('SELECT * FROM requests'),messages:peer?s.all('SELECT * FROM (SELECT rowid AS sort,* FROM messages WHERE peer=? ORDER BY ts DESC,rowid DESC LIMIT 300) ORDER BY ts,sort',peer):[],
       transfers:peer?s.all('SELECT * FROM transfers WHERE peer=? AND hidden=0 ORDER BY ts DESC,rowid DESC LIMIT 100',peer):[],outbox:s.get('SELECT COUNT(*) AS n FROM outbox').n,errors:this.errors};
@@ -119,8 +233,15 @@ export class Engine {
     if(c.op==='reject'){this.store.run('DELETE FROM requests WHERE peer=?',c.peer);return {ok:true};}
     if(c.op==='name'){const name=String(c.name).trim();if(!name||Buffer.byteLength(name)>128)throw new Error('名称需在 1–128 字节内');this.node.call({op:'name',name});this.name=name;return {ok:true};}
     if(!this.store.get('SELECT peer FROM peers WHERE peer=?',c.peer))throw new Error('未找到联系人');
-    if(c.op==='chat'||c.op==='agent.request'){const body={text:c.text};if(c.op==='agent.request')body.session=this.store.get('SELECT ai_session FROM peers WHERE peer=?',c.peer).ai_session;const p=envelope(c.op,body);this.queue(c.peer,p);this.flush();return {id:p.id};}
-    if(c.op==='newAISession'){const session=randomUUID();this.store.run('UPDATE peers SET ai_session=? WHERE peer=?',session,c.peer);return {ok:true,session};}
+    if(c.op==='chat'||c.op==='agent.request'){
+      const body={text:c.text};
+      if(c.op==='agent.request'){
+        if(!['agent','model'].includes(c.mode))throw new Error('请选择 Agent 对话或模型对话');
+        body.mode=c.mode;
+        body.session=c.mode==='agent'?this.store.get('SELECT ai_session FROM peers WHERE peer=?',c.peer).ai_session:'model-default';
+      }
+      const p=envelope(c.op,body);this.queue(c.peer,p);this.flush();return {id:p.id};
+    }
     if(c.op==='cancelAI'){
       const request=this.store.get("SELECT status FROM messages WHERE id=? AND peer=? AND direction='out' AND kind='agent.request'",c.id,c.peer);
       if(!request||['answered','failed','cancelled'].includes(request.status))throw new Error('此问题已结束');
@@ -130,16 +251,39 @@ export class Engine {
       this.queue(c.peer,envelope('agent.cancel',{stream:c.id}),false);this.store.run("UPDATE messages SET status='cancelling' WHERE id=? AND peer=?",c.id,c.peer);this.flush();return {ok:true};
     }
     if(c.op==='allowAI'){this.store.run('UPDATE peers SET allow_ai=? WHERE peer=?',c.allow?1:0,c.peer);return {ok:true};}
-    if(c.op==='sendFile'){const r=this.node.call(c);this.store.run('INSERT INTO transfers(id,peer,number,name,size,inbound,status,path,ts) VALUES(?,?,?,?,?,?,?,?,?)',randomUUID(),c.peer,r.number,r.name,r.size,0,'offered',c.path,Date.now());return r;}
+    if(c.op==='allowModelImages'){this.store.run('UPDATE peers SET allow_model_images=? WHERE peer=?',c.allow?1:0,c.peer);return {ok:true};}
+    if(c.op==='allowDSH'){this.store.run('UPDATE peers SET allow_dsh=?,allow_dsh_files=CASE WHEN ?=0 THEN 0 ELSE allow_dsh_files END WHERE peer=?',c.allow?1:0,c.allow?1:0,c.peer);return {ok:true};}
+    if(c.op==='allowDSHFiles'){
+      if(c.allow&&!this.store.get('SELECT allow_dsh FROM peers WHERE peer=?',c.peer)?.allow_dsh)throw new Error('请先授权使用 DSH');
+      this.store.run('UPDATE peers SET allow_dsh_files=? WHERE peer=?',c.allow?1:0,c.peer);
+      return {ok:true};
+    }
+    if(c.op==='sendFile')return this.sendFile(c);
     if(['hideTransfer','restoreTransfer','retryFile'].includes(c.op)){
       const t=this.store.get("SELECT * FROM transfers WHERE id=? AND peer=? AND status IN ('cancelled','interrupted')",c.id,c.peer);if(!t)throw new Error('只能处理已取消或中断的附件');
-      if(c.op==='retryFile'){if(t.inbound)throw new Error('请让发送方重新发送');if(!this.connections.get(c.peer))throw new Error('对方离线，请上线后重发');return this.action({op:'sendFile',peer:c.peer,path:t.path,name:t.name});}
+      if(c.op==='retryFile'){
+        if(t.inbound)throw new Error('请让发送方重新发送');
+        if(!this.connections.get(c.peer))throw new Error('对方离线，请上线后重试');
+        const caps=JSON.parse(this.store.get('SELECT capabilities FROM peers WHERE peer=?',c.peer).capabilities);
+        return this.sendFile({peer:c.peer,path:t.path,name:t.name},t.status==='interrupted'&&t.file_id&&caps.includes('file-resume')?t:null);
+      }
       this.store.run('UPDATE transfers SET hidden=? WHERE id=? AND peer=?',c.op==='hideTransfer'?1:0,c.id,c.peer);return {ok:true};
     }
     if(c.op==='acceptFile'||c.op==='cancelFile'){
-      const t=this.store.get('SELECT * FROM transfers WHERE id=? AND peer=?',c.id,c.peer);if(!t||!['offered','transferring'].includes(t.status))throw new Error('传输已结束');
-      const filename=path.basename(t.name).replace(/[<>:"/\\|?*\x00-\x1f]/g,'_');const dest=path.join(this.downloads,t.id+'-'+filename);
-      const r=this.node.call({op:c.op,peer:c.peer,number:t.number,path:dest});this.store.run('UPDATE transfers SET status=?,path=? WHERE id=?',c.op==='acceptFile'?'transferring':'cancelled',dest,t.id);return r;
+      const t=this.store.get('SELECT * FROM transfers WHERE id=? AND peer=?',c.id,c.peer);
+      if(!t||!['offered','transferring'].includes(t.status))throw new Error('传输已结束');
+      if(c.op==='cancelFile'){
+        const result=this.node.call({op:c.op,peer:c.peer,number:t.number});
+        this.store.run("UPDATE transfers SET status='cancelled' WHERE id=?",t.id);
+        return result;
+      }
+      if(!t.inbound||t.status!=='offered')throw new Error('附件已接收或正在传输');
+      const filename=path.basename(t.name).replace(/[<>:"/\\|?*\x00-\x1f]/g,'_');
+      const dest=t.path||path.join(this.downloads,t.id+'-'+filename);
+      this.store.run('UPDATE transfers SET path=? WHERE id=?',dest,t.id);
+      const r=this.node.call({op:c.op,peer:c.peer,number:t.number,path:dest,resume:!!(t.file_id&&t.path)});
+      this.store.run("UPDATE transfers SET status='transferring',done=?,resume_offset=? WHERE id=?",r.offset||0,r.offset||0,t.id);
+      return r;
     }
     throw new Error('未知操作');
   }
