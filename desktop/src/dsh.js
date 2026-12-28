@@ -2,9 +2,15 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, realpath, stat } from 'node:fs/promises';
 import { openAsBlob } from 'node:fs';
 import path from 'node:path';
+import { Agent, fetch } from 'undici';
 
 const MAX_FILE = 8 * 1024 * 1024;
 const PRESET = 'tochat';
+export const AGENT_REPLY_TIMEOUT_MS = 30 * 60 * 1000;
+const agentDispatcher = new Agent({
+  headersTimeout: AGENT_REPLY_TIMEOUT_MS,
+  bodyTimeout: AGENT_REPLY_TIMEOUT_MS,
+});
 const bytesPath = id => '/sessions/'+encodeURIComponent(id);
 export const attachmentCode = id => 'A'+id.replaceAll('-', '').slice(0, 12).toUpperCase();
 
@@ -18,11 +24,17 @@ export function dshURL(value) {
 }
 
 async function call(config, route, { method = 'GET', json, file, signal, stream = false } = {}) {
-  const deadline = AbortSignal.timeout(stream ? 240000 : 20000);
+  // The Agent job already covers the full stream, starting before session setup.
+  let deadline = signal;
+  if (!stream) {
+    const requestDeadline = AbortSignal.timeout(20000);
+    deadline = signal ? AbortSignal.any([signal, requestDeadline]) : requestDeadline;
+  }
   let response;
   try {
     response = await fetch(config.baseURL+route, {
-      method, redirect: 'error', signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+      method, redirect: 'error', signal: deadline,
+      ...(stream ? { dispatcher:agentDispatcher } : {}),
       headers: { Authorization: 'Bearer '+config.key, ...(json ? {'Content-Type':'application/json'} : {}),
         ...(file ? {'Content-Type':'application/octet-stream'} : {}) },
       body: json ? JSON.stringify(json) : file,
@@ -194,7 +206,7 @@ export async function* dshCompletion({ config, store, peer, request, downloads, 
     if (features?.originalAttachments !== 1) throw new Error('DSH 未加载 ToChat 附件适配器');
     for (const file of files) names.push(await upload(config,id,downloads,file,signal));
   }
-  const json = { prompt:command.prompt, stallTimeoutMs:110000, ...(names.length ? { tochatFiles:names } : {}) };
+  const json = { prompt:command.prompt, stallTimeoutMs:AGENT_REPLY_TIMEOUT_MS, ...(names.length ? { tochatFiles:names } : {}) };
   let hasText = false;
   let finished = false;
   try {

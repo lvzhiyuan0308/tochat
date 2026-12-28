@@ -84,7 +84,7 @@ class Runtime(private val context: Context) {
             db.run("DELETE FROM network_events WHERE id<=(SELECT MAX(id)-100 FROM network_events)")
         }
     }
-    private fun bootstrap(reason: String) {
+    private fun bootstrap(reason: String,quiet: Boolean=false) {
         var submitted=0
         var failed=0
         val relayKeys=mutableSetOf<String>()
@@ -106,7 +106,8 @@ class Runtime(private val context: Context) {
         nextBootstrap=lastBootstrap+bootstrapDelays[minOf(bootstrapRound,bootstrapDelays.lastIndex)]
         bootstrapRound++
         pendingBootstrap=null
-        recordNetwork("引导",detail="$reason · 已提交 $submitted 项 · 调用失败 $failed 项")
+        // 长时间离线的周期重试不写日志，避免挤掉最近 100 条诊断记录。
+        if(!quiet||failed>0)recordNetwork("引导",detail="$reason · 已提交 $submitted 项 · 调用失败 $failed 项")
     }
     private fun recordConnection(peer: String,previous: Int,current: Int){
         if(previous==current)return
@@ -135,8 +136,14 @@ class Runtime(private val context: Context) {
         for(i in 0 until events.length())try{event(events.getJSONObject(i))}catch(e:Exception){error(e)}
         val now=SystemClock.elapsedRealtime()
         val offline=info.optInt("connection")==0
-        if(now>=nextBootstrap&&(pendingBootstrap!=null||offline||peerOfflineAt.values.any { now-it in 20000L until 120000L })){
-            bootstrap(pendingBootstrap?:if(offline)"本机离线" else "联系人断线")
+        val waitingPeer=peerOfflineAt.values.any { now-it in 20000L until 120000L }
+        // 超过 2 分钟后固定每 20 秒重试，不受退避间隔限制。
+        val longOffline=peerOfflineAt.values.any { now-it>=120000L }
+        val due=now>=nextBootstrap&&(pendingBootstrap!=null||offline||waitingPeer)
+        val longDue=longOffline&&now-lastBootstrap>=20000L
+        if(due||longDue){
+            bootstrap(pendingBootstrap?:if(offline)"本机离线" else "联系人断线",
+                longOffline&&!waitingPeer&&!offline&&pendingBootstrap==null)
         }
         flush()
     }

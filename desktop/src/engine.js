@@ -3,12 +3,14 @@ import { performance } from 'node:perf_hooks';
 import { statfsSync, realpathSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 import { envelope, packets, Reassembler, toxAddress, validate } from '../../protocol/envelope.js';
-import { attachmentCode, dshCompletion } from './dsh.js';
+import { AGENT_REPLY_TIMEOUT_MS, attachmentCode, dshCompletion } from './dsh.js';
+import { MODEL_REPLY_TIMEOUT_MS } from './llm.js';
 import { modelCompletion } from './model-chat.js';
 const CHAT_CAPS=['chat','file','ai-modes','file-resume'];
 const AI_CAPS=[...CHAT_CAPS,'agent','llm','ai-session','ai-cancel','dsh-chat','model-chat','model-vision'];
 const BOOTSTRAP_DELAYS=[10000,20000,40000,60000];
 const PEER_RETRY_WINDOW=120000;
+const LONG_OFFLINE_RETRY=20000;
 const transport=['离线','TCP 中继','UDP'];
 export class Engine {
   constructor(node,store,{name,downloads,llm=null,dsh=null,bootstrap=[],autoAcceptFiles=false}) {
@@ -51,7 +53,7 @@ export class Engine {
       this.store.run('DELETE FROM network_events WHERE id<=?',lastInsertRowid-100);
     });
   }
-  connect(reason){
+  connect(reason,quiet=false){
     if(!this.bootstrap.length)return;
     let submitted=0,failed=0;
     const relayKeys=new Set();
@@ -71,7 +73,8 @@ export class Engine {
     this.lastBootstrap=performance.now();
     this.nextBootstrap=this.lastBootstrap+BOOTSTRAP_DELAYS[Math.min(this.bootstrapRound,BOOTSTRAP_DELAYS.length-1)];
     this.bootstrapRound++;
-    this.recordNetwork('引导', '', `${reason} · 已提交 ${submitted} 项 · 调用失败 ${failed} 项`);
+    // 长时间离线的周期重试不写日志，避免挤掉最近 100 条诊断记录。
+    if(!quiet||failed)this.recordNetwork('引导', '', `${reason} · 已提交 ${submitted} 项 · 调用失败 ${failed} 项`);
   }
   recordConnection(peer,previous,current){
     if(previous===current)return;
@@ -103,8 +106,13 @@ export class Engine {
   tick(){
     for(const e of this.node.poll()){try{this.event(e);}catch(err){this.error(err);}}
     const now=performance.now();
-    const waitingPeer=[...this.peerOfflineAt.values()].some(since=>now-since>=20000&&now-since<PEER_RETRY_WINDOW);
-    if(now>=this.nextBootstrap&&(!this.info.connection||waitingPeer))this.connect(this.info.connection?'联系人断线':'本机离线');
+    const offline=[...this.peerOfflineAt.values()].map(since=>now-since);
+    const waitingPeer=offline.some(age=>age>=20000&&age<PEER_RETRY_WINDOW);
+    // 超过 2 分钟后固定每 20 秒重试，不受退避间隔限制。
+    const longOffline=offline.some(age=>age>=PEER_RETRY_WINDOW);
+    const due=now>=this.nextBootstrap&&(!this.info.connection||waitingPeer);
+    const longDue=longOffline&&now-this.lastBootstrap>=LONG_OFFLINE_RETRY;
+    if(due||longDue)this.connect(this.info.connection?'联系人断线':'本机离线',longOffline&&!waitingPeer&&!!this.info.connection);
     this.flush();
   }
   event(e){
@@ -266,7 +274,8 @@ export class Engine {
       if(this.store.get('SELECT stream FROM ai_cancelled WHERE peer=? AND stream=?',peer,p.id))throw new Error('已停止生成');
       if(this.jobs.size>=2||[...this.jobs.values()].some(j=>j.peer===peer))throw new Error('AI 正在处理其他问题，请稍后重试');
       controller=new AbortController();
-      const timeout=setTimeout(()=>controller.abort(new Error('AI 回答超时')),p.body.mode==='agent'?240000:120000);
+      const replyTimeout=p.body.mode==='agent'?AGENT_REPLY_TIMEOUT_MS:MODEL_REPLY_TIMEOUT_MS;
+      const timeout=setTimeout(()=>controller.abort(new Error('AI 回答超时')),replyTimeout);
       const job={peer,controller,timeout};
       this.jobs.set(jobKey,job);
       this.queue(peer,envelope('stream.begin',b),false);let seq=0,size=0;

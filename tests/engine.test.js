@@ -38,6 +38,24 @@ test('a dropped peer triggers a throttled bootstrap even while the node stays on
     assert.ok(events.some(e=>e.event==='引导'&&e.detail.includes('联系人断线')));
   }finally{engine.close();}
 });
+test('a peer offline for over 2 minutes is retried every 20 seconds without filling diagnostics',()=>{
+  const node=new FakeNode();let attempts=0;
+  const call=node.call.bind(node);
+  node.call=c=>{if(c.op==='bootstrap')attempts++;return call(c);};
+  const engine=new Engine(node,new Store(':memory:'),{name:'Test',downloads:'.',bootstrap:[{host:'relay.example',key:'B'.repeat(64),port:33445,tcpPorts:[]}]});
+  try{
+    engine.info.connection=2;
+    const logged=()=>engine.action({op:'networkDiagnostics'}).events.filter(e=>e.event==='引导').length;
+    engine.peerOfflineAt.set(peer,performance.now()-130000);
+    const before=logged();
+    attempts=0;engine.lastBootstrap=performance.now()-19000;engine.nextBootstrap=performance.now()+40000;
+    engine.tick();assert.equal(attempts,0);
+    engine.lastBootstrap=performance.now()-20001;
+    engine.tick();assert.equal(attempts,1);
+    engine.tick();assert.equal(attempts,1);
+    assert.equal(logged(),before);
+  }finally{engine.close();}
+});
 test('changing model configuration updates local status and announces capabilities to online peers',()=>{
   const node=new FakeNode();const engine=new Engine(node,new Store(':memory:'),{name:'Test',downloads:'.'});
   engine.connections.set(peer,2);

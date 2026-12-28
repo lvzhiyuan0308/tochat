@@ -1,8 +1,17 @@
+import { Agent, fetch } from 'undici';
+
+export const MODEL_REPLY_TIMEOUT_MS = 10 * 60 * 1000;
+// Match the reply deadline so the HTTP client's shorter defaults cannot cut off a slow model.
+const modelDispatcher = new Agent({
+  headersTimeout: MODEL_REPLY_TIMEOUT_MS,
+  bodyTimeout: MODEL_REPLY_TIMEOUT_MS,
+});
+
 export async function* completion({baseURL,key,model,text,messages,signal,maxTokens}) {
   const url=new URL(baseURL);if(!['http:','https:'].includes(url.protocol))throw new Error('Invalid LLM URL');
   const response=await fetch(url.href.replace(/\/$/,'')+'/chat/completions',{
     method:'POST',redirect:'error',headers:{'Content-Type':'application/json',...(key?{Authorization:'Bearer '+key}:{})},
-    body:JSON.stringify({model,stream:true,...(maxTokens?{max_tokens:maxTokens}:{}),messages:messages||[{role:'system',content:'你是 ToChat 的个人 AI 助手，请用用户使用的语言回答。'},{role:'user',content:text}]}),signal
+    body:JSON.stringify({model,stream:true,...(maxTokens?{max_tokens:maxTokens}:{}),messages:messages||[{role:'system',content:'你是 ToChat 的个人 AI 助手，请用用户使用的语言回答。'},{role:'user',content:text}]}),signal,dispatcher:modelDispatcher
   });
   if(!response.ok){
     await response.body?.cancel();

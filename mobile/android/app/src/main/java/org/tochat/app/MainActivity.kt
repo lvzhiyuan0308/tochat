@@ -22,6 +22,14 @@ class MainActivity : Activity() {
     private val io=Executors.newSingleThreadExecutor()
     private val prefs by lazy {getSharedPreferences("tochat",MODE_PRIVATE)}
     private fun service(){val intent=Intent(this,ToxService::class.java);if(prefs.getBoolean("realtime",true))startForegroundService(intent)else startService(intent)}
+    // 只询问一次；用户拒绝后可在系统设置里手动开启。
+    private fun requestBatteryExemption(){
+        if(!prefs.getBoolean("realtime",true)||prefs.getBoolean("batteryAsked",false))return
+        if(getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName))return
+        prefs.edit().putBoolean("batteryAsked",true).apply()
+        try{startActivity(Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,Uri.parse("package:$packageName")))}
+        catch(_:ActivityNotFoundException){}
+    }
     override fun onCreate(savedInstanceState: Bundle?){
         super.onCreate(savedInstanceState);val bar=android.graphics.Color.rgb(42,111,168);window.statusBarColor=bar;window.navigationBarColor=android.graphics.Color.WHITE
         @Suppress("DEPRECATION")
@@ -64,6 +72,7 @@ class MainActivity : Activity() {
             override fun onPermissionRequestCanceled(request:PermissionRequest){if(cameraRequest==request)cameraRequest=null}
             override fun onShowFileChooser(view:WebView,callback:ValueCallback<Array<Uri>>,params:FileChooserParams):Boolean {chooser?.onReceiveValue(null);chooser=callback;picking=true;try{startActivityForResult(Intent(Intent.ACTION_GET_CONTENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE),11)}catch(_:Exception){picking=false;chooser=null;callback.onReceiveValue(null)};return true}}
         web.loadUrl("https://tochat.local/")
+        requestBatteryExemption()
     }
     override fun onRequestPermissionsResult(requestCode:Int,permissions:Array<out String>,grantResults:IntArray){
         super.onRequestPermissionsResult(requestCode,permissions,grantResults)
@@ -96,7 +105,7 @@ class MainActivity : Activity() {
         @JavascriptInterface fun request(raw:String):String {try{
             val c=JSONObject(raw);when(c.getString("op")){
                 "copy"->{getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Tox ID",c.getString("text")));return "{\"ok\":true}"}
-                "mode"->{check(prefs.edit().putBoolean("realtime",c.getBoolean("realtime")).commit());runOnUiThread{service()};return "{\"ok\":true}"}
+                "mode"->{check(prefs.edit().putBoolean("realtime",c.getBoolean("realtime")).commit());runOnUiThread{service();requestBatteryExemption()};return "{\"ok\":true}"}
                 "pickFile"->{filePeer=c.getString("peer");runOnUiThread{picking=true;startActivityForResult(Intent(Intent.ACTION_GET_CONTENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE),12)};return "{\"ok\":true}"}
                 "saveFile"->{val t=(ToxService.runtime?:error("节点未启动")).request(JSONObject(c.toString()).put("op","filePath"));exportPath=t.getString("path");runOnUiThread{picking=true;startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/octet-stream").addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE,t.getString("name")),13)};return "{\"ok\":true}"}
             }
