@@ -242,7 +242,7 @@ export class Engine {
   groupProgress(group){
     return this.groupOut.filter(j=>j.group===group).map(j=>j.name+' '+(j.i===j.n?'等待接收确认':Math.floor(j.i*100/j.n)+'%'));
   }
-  deleteGroupMessage(group,id,sender){
+  deleteGroupMessage(group,id,sender,deleteFile=true){
     if(typeof group!=='string'||typeof id!=='string'||typeof sender!=='string')throw new Error('无效的群消息');
     if(!this.store.get('SELECT 1 FROM group_messages WHERE grp=? AND id=? AND sender=?',group,id,sender))return {ok:true};
     const file=this.store.get('SELECT path FROM transfers WHERE peer=? AND id=? AND inbound=?',group,id,sender==='self'?0:1);
@@ -254,7 +254,7 @@ export class Engine {
     if(sender==='self')this.files.stop(group,id);
     if(sender==='self')this.groupOut=this.groupOut.filter(job=>job.group!==group||job.id!==id);
     let fileKept=false;
-    if(file?.path&&!this.store.get('SELECT 1 FROM transfers WHERE path=?',file.path)){
+    if(deleteFile&&file?.path&&!this.store.get('SELECT 1 FROM transfers WHERE path=?',file.path)){
       try{
         const root=realpathSync(this.downloads);
         if(path.dirname(realpathSync(file.path))===root)unlinkSync(file.path);else fileKept=true;
@@ -263,7 +263,16 @@ export class Engine {
     return {ok:true,fileKept};
   }
   groupAction(c){
-    if(c.op==='groupDeleteMessage')return this.deleteGroupMessage(c.group,c.id,c.sender);
+    if(c.op==='groupDeleteMessage')return this.deleteGroupMessage(c.group,c.id,c.sender,c.files!==false);
+    if(c.op==='groupDeleteItems'){
+      if(!Array.isArray(c.items)||!c.items.length||c.items.length>200||c.items.some(m=>typeof m?.id!=='string'||typeof m.sender!=='string'))throw new Error('请选择有效的群消息');
+      let fileKept=false;
+      for(const {id,sender} of c.items){
+        const result=this.deleteGroupMessage(c.group,id,sender,c.files===true);
+        fileKept=result.fileKept||fileKept;
+      }
+      return {ok:true,fileKept};
+    }
     if(c.op==='groupState')return {
       groups:this.groupList(),
       files:this.store.all('SELECT id FROM transfers WHERE peer=? AND inbound=1',c.group||'').map(r=>r.id),
@@ -354,6 +363,9 @@ export class Engine {
     }
   }
   receiveFileOffer({peer,number,name,size,fileId=''}){
+    if(fileId&&this.store.get("SELECT 1 FROM transfers WHERE peer=? AND inbound=1 AND file_id=? AND hidden=1 AND status='removed'",peer,fileId)){
+      this.node.call({op:'cancelFile',peer,number});return;
+    }
     const previous=fileId&&this.store.get(`SELECT * FROM transfers WHERE peer=? AND inbound=1 AND file_id=?
       AND size=? AND name=? AND status IN ('interrupted','complete') AND path<>'' AND hidden=0 ORDER BY rowid DESC LIMIT 1`,
       peer,fileId,size,name);
@@ -543,6 +555,38 @@ export class Engine {
     }
     return {ok:true};
   }
+  deleteConversationItems(peer,{messages,transfers,files}){
+    if(!Array.isArray(messages)||!Array.isArray(transfers)||messages.length+transfers.length>400||
+      [...messages,...transfers].some(id=>typeof id!=='string'))throw new Error('请选择有效的记录');
+    const records=[...new Set(transfers)].map(id=>this.store.get(
+      "SELECT * FROM transfers WHERE peer=? AND id=? AND hidden=0",peer,id)).filter(Boolean);
+    if(records.some(t=>['offered','transferring'].includes(t.status)))throw new Error('请先取消正在传输的附件');
+    for(const id of new Set(messages))this.deletePeerMessage(peer,id);
+    this.store.transaction(()=>{
+      for(const t of records)this.store.run("UPDATE transfers SET hidden=1,status='removed' WHERE peer=? AND id=?",peer,t.id);
+    });
+    let fileKept=false;
+    if(files===true)for(const t of records){
+      if(!t.path||this.store.get("SELECT 1 FROM transfers WHERE path=? AND status<>'removed'",t.path))continue;
+      const folder=path.resolve(this.downloads,t.inbound?'.':'../uploads');
+      for(const file of [t.path,t.path+'.part']){
+        if(path.dirname(path.resolve(file))!==folder){fileKept=true;continue;}
+        try{
+          if(path.relative(realpathSync(folder),path.dirname(realpathSync(file)))){fileKept=true;continue;}
+          unlinkSync(file);
+        }catch(error){if(error.code!=='ENOENT')fileKept=true;}
+      }
+    }
+    return {ok:true,fileKept};
+  }
+  transferCenter(){
+    return this.store.all(`SELECT t.id,t.peer,t.name,t.size,t.done,t.status,t.inbound,t.ts,
+      EXISTS(SELECT 1 FROM group_messages m WHERE m.grp=t.peer AND m.id=t.id) AS isGroup
+      FROM transfers t WHERE t.hidden=0 AND (
+        EXISTS(SELECT 1 FROM peers p WHERE p.peer=t.peer)
+        OR EXISTS(SELECT 1 FROM group_messages m WHERE m.grp=t.peer AND m.id=t.id))
+      ORDER BY (t.status IN ('transferring','offered')) DESC,t.ts DESC,t.rowid DESC LIMIT 100`);
+  }
   removePeer(peer,deleteReceived){
     for(const job of this.jobs.values())if(job.peer===peer){job.stopped=true;job.controller.abort(new Error('已停止生成'));}
     const transfers=this.store.all('SELECT number,status,path,inbound FROM transfers WHERE peer=?',peer);
@@ -567,6 +611,7 @@ export class Engine {
   }
   action(c){
     if(c.op.startsWith('group'))return this.groupAction(c);
+    if(c.op==='transferCenter')return this.transferCenter();
     if(c.op==='snapshot')return this.snapshot(c.peer,c.group);
     if(c.op==='networkDiagnostics')return {
       toxVersion:this.info.toxVersion||'',connection:this.info.connection,
@@ -583,6 +628,7 @@ export class Engine {
     if(!this.store.get('SELECT peer FROM peers WHERE peer=?',c.peer))throw new Error('未找到联系人');
     if(c.op==='removePeer')return this.removePeer(c.peer,c.files===true);
     if(c.op==='deleteMessage')return this.deletePeerMessage(c.peer,c.id);
+    if(c.op==='deleteItems')return this.deleteConversationItems(c.peer,c);
     if(c.op==='chat'||c.op==='agent.request'){
       const body={text:c.text};
       if(c.op==='agent.request'){

@@ -69,7 +69,6 @@
 ## 可重复命令
 
 ```powershell
-$env:PATH = 'C:\Users\lvzhiyuan\.workbuddy\binaries\node\versions\22.22.2-3;' + $env:PATH
 npm test
 $env:TOCHAT_E2E_TCP='0'; npm run test:tox
 $env:TOCHAT_E2E_TCP='1'; npm run test:tox

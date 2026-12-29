@@ -1,7 +1,11 @@
-param([string]$NodeRoot = 'C:\Users\lvzhiyuan\.workbuddy\binaries\node\versions\22.22.2-3')
+param([string]$NodeRoot = '')
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path $PSScriptRoot -Parent
-$env:PATH = "$NodeRoot;$env:PATH"
+if ($NodeRoot) {
+    $nodeDirectory = (Resolve-Path -LiteralPath $NodeRoot).Path
+    $env:PATH = "$nodeDirectory;$env:PATH"
+}
+$null = Get-Command node.exe, npm.cmd -CommandType Application -ErrorAction Stop
 Push-Location $projectRoot
 try {
     & git submodule update --init --recursive

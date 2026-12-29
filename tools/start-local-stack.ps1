@@ -1,4 +1,4 @@
-param([string]$QwenScript = 'D:\ai\PolyStrata\local\Start-Qwen4.ps1')
+param([string]$QwenScript = $env:TOCHAT_QWEN_SCRIPT)
 
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path $PSScriptRoot -Parent
@@ -70,23 +70,33 @@ function Show-Login([string]$Name, [string]$File, [int]$Port, [System.Diagnostic
 }
 
 $failures = 0
-try {
-    $qwenConfig = Join-Path (Split-Path $QwenScript -Parent) 'qwen4.json'
-    $qwenPort = [int](Get-Content -LiteralPath $qwenConfig -Raw | ConvertFrom-Json).port
-    $qwenProcess = $null
-    if (Find-Service $qwenPort 'serve\.server.*qwen4\.json') {
-        Write-Host 'Qwen4 is already running.'
-    } else {
-        $started = & $QwenScript
-        $started | Format-List ProcessId, HealthUrl, StdOut, StdErr | Out-Host
-        $qwenProcess = Get-Process -Id $started.ProcessId
+$localOptions = Join-Path $projectRoot 'data\local-stack.json'
+if (!$QwenScript -and (Test-Path -LiteralPath $localOptions -PathType Leaf)) {
+    try { $QwenScript = (Get-Content -LiteralPath $localOptions -Raw | ConvertFrom-Json).qwenScript }
+    catch { Write-Host 'Could not read data/local-stack.json.' -ForegroundColor Red; $failures++ }
+}
+if ($QwenScript) {
+    try {
+        $QwenScript = (Resolve-Path -LiteralPath $QwenScript).Path
+        $qwenConfig = Join-Path (Split-Path $QwenScript -Parent) 'qwen4.json'
+        $qwenPort = [int](Get-Content -LiteralPath $qwenConfig -Raw | ConvertFrom-Json).port
+        $qwenProcess = $null
+        if (Find-Service $qwenPort 'serve\.server.*qwen4\.json') {
+            Write-Host 'Qwen4 is already running.'
+        } else {
+            $started = & $QwenScript
+            $started | Format-List ProcessId, HealthUrl, StdOut, StdErr | Out-Host
+            $qwenProcess = Get-Process -Id $started.ProcessId
+        }
+        $health = "http://127.0.0.1:$qwenPort/health"
+        Wait-Ready $health 120 $qwenProcess
+        Write-Host "Qwen4 ready: $health"
+    } catch {
+        Write-Host "Qwen4 startup failed: $($_.Exception.Message)" -ForegroundColor Red
+        $failures++
     }
-    $health = "http://127.0.0.1:$qwenPort/health"
-    Wait-Ready $health 120 $qwenProcess
-    Write-Host "Qwen4 ready: $health"
-} catch {
-    Write-Host "Qwen4 startup failed: $($_.Exception.Message)" -ForegroundColor Red
-    $failures++
+} else {
+    Write-Host 'Local model startup is not configured. Starting DSH and ToChat.'
 }
 
 try {
@@ -127,4 +137,4 @@ try {
 }
 
 if ($failures) { exit 1 }
-Write-Host 'All three services are ready.'
+Write-Host 'Configured services are ready.'

@@ -2,7 +2,7 @@
 
 **P2P chat for people, devices and personal AI.**
 
-按 [分享方案](https://chatgpt.com/share/6abc623a-4dec-83ea-8fbc-010fa85de513) 实现的独立 Tox 原生 Windows / Android 应用。
+基于 Tox 的 Windows 和 Android 点对点聊天应用，支持本地 AI 和文件传输。
 
 ## 直接运行
 
@@ -93,7 +93,7 @@ Windows 默认 `data/windows/`：identity.tox（加密身份）、identity.key�
 
 ## 开发环境与构建
 
-本机复用了 gmmff-chat 的 Node 22.22.2、JDK 17 和 SDK/NDK，原工程未修改。Windows 编译器放在本工程 `toolchain/`。
+请将 Node.js 22.13 或更高版本、npm、CMake 和 Ninja 加入 PATH。Windows 编译器位于本工程的 toolchain/。
 
 ```powershell
 .\tools\setup.ps1        # npm ci + 固定子模块 + 固定 Windows 编译器 + 原生库
@@ -105,7 +105,7 @@ $env:TOCHAT_E2E_TCP='1'
 npm run test:tox         # 真正的公共 TCP relay，依赖公网 bootstrap 可用
 ```
 
-Android 构建脚本默认工具链路径取用户提供的环境说明。换机可用 `tools/build-android.ps1 -BaseToolchain '完整工具链目录'`。Java/NDK 需要上述版本。脚本设置真实临时目录，修复该机 JDK 17 在 8.3 TEMP 路径下无法创建 loopback AF_UNIX 的问题。详细路径见 [开发环境](docs/development-environment.md)。
+Android 构建读取 JAVA_HOME 和 ANDROID_HOME，也可通过 -JavaHome 和 -AndroidSdk 指定目录。依赖版本和打包参数见 [开发环境](docs/development-environment.md)。
 
 ## 工程
 

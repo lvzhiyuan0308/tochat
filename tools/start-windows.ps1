@@ -1,9 +1,14 @@
-param([switch]$AI, [string]$Model = 'qwen4-35b-a3b-ud-iq4_xs', [string]$BaseURL = 'http://127.0.0.1:8082/v1', [switch]$NoOpen)
+param([switch]$AI, [string]$Model = 'qwen4-35b-a3b-ud-iq4_xs', [string]$BaseURL = 'http://127.0.0.1:8082/v1', [switch]$NoOpen, [string]$NodePath = $env:TOCHAT_NODE_PATH)
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path $PSScriptRoot -Parent
 $bundledNode = "$projectRoot\runtime\node.exe"
-$workBuddyNode = 'C:\Users\lvzhiyuan\.workbuddy\binaries\node\versions\22.22.2-3\node.exe'
-$nodePath = if (Test-Path -LiteralPath $bundledNode) { $bundledNode } elseif (Test-Path -LiteralPath $workBuddyNode) { $workBuddyNode } else { (Get-Command node.exe -ErrorAction Stop).Source }
+if ($NodePath) {
+    $NodePath = (Get-Item -LiteralPath $NodePath -ErrorAction Stop).FullName
+} elseif (Test-Path -LiteralPath $bundledNode -PathType Leaf) {
+    $NodePath = $bundledNode
+} else {
+    $NodePath = (Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+}
 if ($AI) {
     $env:LLM_BASE_URL = $BaseURL
     $env:LLM_MODEL = $Model

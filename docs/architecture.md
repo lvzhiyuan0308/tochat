@@ -1,6 +1,6 @@
 # ToChat 0.1 架构
 
-依据用户提供的 [设计方案](https://chatgpt.com/share/6abc623a-4dec-83ea-8fbc-010fa85de513)。范围取最终 ToChat 0.1 清单。独立工程，原 gmmff-chat 未作任何修改。
+以下介绍 ToChat 的基础架构及 Windows 和 Android 的实现分工。
 
 ## 两端对等
 

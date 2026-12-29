@@ -1,23 +1,20 @@
-# ToChat 本机环境
+# ToChat 开发环境
 
-核实日期：2026-09-30。工程：`D:\Data\Codex\tochat`。
-
-复用用户提供的 `C:\Users\lvzhiyuan\WorkBuddy\2026-09-06-18-01-12\gmmff-chat\docs\development-environment.md` 所列环境，只读取和调用工具链，未修改原工程。
-
-| 组件 | 路径 |
+| 组件 | 来源或配置 |
 |---|---|
-| Node 22.22.2 | `C:\Users\lvzhiyuan\.workbuddy\binaries\node\versions\22.22.2-3\node.exe` |
-| npm | 同目录 `npm.cmd` |
-| JDK 17.0.20.1 | `C:\Users\lvzhiyuan\WorkBuddy\2026-09-06-18-01-12\gmmff-chat\toolchain\jdk-17.0.20.1+1` |
-| Android SDK | `C:\Users\lvzhiyuan\WorkBuddy\2026-09-06-18-01-12\gmmff-chat\toolchain\sdk` |
-| Android CMake | 上述 SDK 的 `cmake\3.22.1` |
-| NDK | 上述 SDK 的 `ndk\27.1.12297006` |
-| adb | 上述 SDK 的 `platform-tools\adb.exe` |
-| Windows CMake | `C:\Program Files\CMake\bin\cmake.exe` |
-| Ninja | `C:\Users\lvzhiyuan\AppData\Roaming\Python\Python311\Scripts\ninja.exe` |
-| Windows Clang | `D:\Data\Codex\tochat\toolchain\llvm-mingw-20260922-ucrt-x86_64\bin` |
-| Gradle | 8.10.2 wrapper，复用本机 `.gradle` 缓存 |
+| Node.js 22.13+ 和 npm | 加入 PATH，或向 setup.ps1 传入 -NodeRoot |
+| JDK 17 | JAVA_HOME，或 Android 构建参数 -JavaHome |
+| Android SDK | ANDROID_HOME，或 Android 构建参数 -AndroidSdk |
+| Android CMake / NDK | SDK 内的 CMake 3.22.1 和 NDK 27.1.12297006 |
+| adb | SDK 内的 platform-tools |
+| Windows CMake / Ninja | 加入 PATH |
+| Windows Clang | 由 setup.ps1 安装到项目的 toolchain/ |
+| Gradle | 项目自带 8.10.2 wrapper |
 | AGP / Kotlin | 8.7.2 / 2.0.21 |
+
+也可向 build-android.ps1 传入 -BaseToolchain，指定含有 jdk-17* 和 sdk 子目录的工具链目录。Windows 启动会优先使用通过 -NodePath 或 TOCHAT_NODE_PATH 指定的 Node，随后使用便携包内的 Node 或 PATH 上的 Node。Windows 打包使用 -NodePath、TOCHAT_NODE_PATH 或 PATH 上的 Node，运行时需附带 LICENSE。
+
+需要同时启动本地模型时，向 tools/start-local-stack.ps1 传入 -QwenScript，或设置 TOCHAT_QWEN_SCRIPT。也可以在 Git 忽略的 data/local-stack.json 里填写 qwenScript。如果未配置模型启动脚本，组合启动只运行 DSH 和 ToChat。
 
 Android compile/target SDK 35，最低 SDK 26。Debug 包签名使用标准 Android debug keystore；正式发布要另配生产签名。
 

@@ -1,9 +1,14 @@
 param(
-    [string]$NodePath = 'C:\Users\lvzhiyuan\.workbuddy\binaries\node\versions\22.22.2-3\node.exe',
+    [string]$NodePath = $env:TOCHAT_NODE_PATH,
     [string]$BridgePath = ''
 )
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path $PSScriptRoot -Parent
+if (!$NodePath) { $NodePath = (Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source }
+$NodePath = (Get-Item -LiteralPath $NodePath -ErrorAction Stop).FullName
+$nodeDir = Split-Path $NodePath -Parent
+$nodeLicense = @('LICENSE','LICENSE.txt') | ForEach-Object { Join-Path $nodeDir $_ } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+if (!$nodeLicense) { throw 'The Node runtime must have its accompanying LICENSE or LICENSE.txt.' }
 $packageVersion = (Get-Content -LiteralPath "$projectRoot\package.json" -Raw | ConvertFrom-Json).version
 $portableRoot = "$projectRoot\build\portable-$(New-Guid)"
 New-Item -ItemType Directory -Force $portableRoot,"$portableRoot\dist\windows","$portableRoot\runtime","$portableRoot\tools" | Out-Null
@@ -14,9 +19,6 @@ Get-ChildItem -LiteralPath "$projectRoot\dist\windows" -Filter '*.dll' -File |
 if (!$BridgePath) { $BridgePath = "$projectRoot\dist\windows\toxbridge.dll" }
 Copy-Item -LiteralPath $BridgePath -Destination "$portableRoot\dist\windows\toxbridge.dll" -Force
 Copy-Item -LiteralPath $NodePath -Destination "$portableRoot\runtime\node.exe" -Force
-$nodeDir = Split-Path $NodePath -Parent
-$nodeLicense = @('LICENSE','LICENSE.txt') | ForEach-Object { Join-Path $nodeDir $_ } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
-if (!$nodeLicense) { throw 'The Node runtime must have its accompanying LICENSE or LICENSE.txt.' }
 Copy-Item -LiteralPath $nodeLicense -Destination "$portableRoot\runtime\LICENSE.txt" -Force
 New-Item -ItemType Directory -Force "$portableRoot\licenses" | Out-Null
 Copy-Item -LiteralPath "$projectRoot\vendor\libsodium-cmake\libsodium\LICENSE" -Destination "$portableRoot\licenses\libsodium-LICENSE.txt" -Force

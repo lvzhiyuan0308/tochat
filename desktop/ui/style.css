@@ -120,3 +120,124 @@ body:not(.android) #sheet button:hover,body:not(.android) #sheet button:focus-vi
 .android #group-details{white-space:nowrap}
 
 .transfer-info,.transfer-members{width:100%;overflow-wrap:anywhere}.transfer-members{display:grid;gap:3px;max-height:9em;overflow:auto;border-top:1px solid var(--line);padding-top:6px}.notice{overflow-wrap:anywhere;max-height:7em;overflow:auto}
+
+/* Windows desktop layout. Android keeps its existing navigation. */
+.desktop{
+  --ink:#192c39;--muted:#526871;--paper:#f1f6f6;--panel:#f8fbfb;
+  --line:#dbe7e7;--blue:#186458;--blue-dark:#155b56;--green:#278169;
+  font-family:"Segoe UI","Microsoft YaHei UI",sans-serif;font-size:14px;
+}
+.desktop .workspace{
+  grid-template-columns:68px clamp(215px,23vw,304px) minmax(0,1fr);
+  grid-template-rows:54px minmax(0,1fr);
+  max-width:none;
+  position:relative;
+}
+.desktop .workspace.desktop-has-panel{grid-template-columns:68px clamp(215px,23vw,304px) minmax(0,1fr) 228px}
+.desktop-top{
+  grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;gap:12px;
+  background:var(--white);border-bottom:1px solid var(--line);padding:0 16px;
+}
+.desktop-wordmark{display:flex;align-items:center;gap:10px;font-size:17px}
+.desktop-wordmark>span:last-child{font-size:12px;color:var(--muted)}
+.desktop-mark{display:block;position:relative;width:30px;height:30px;background:#155b56;border-radius:9px}
+.desktop-mark i{position:absolute;left:6px;top:7px;width:12px;height:9px;border:1.5px solid #dcfff4;border-radius:3px}
+.desktop-mark i+i{left:11px;top:12px;background:#155b56}
+#desktop-network{display:flex;align-items:center;gap:8px;background:#e4f1ee;color:var(--blue-dark);border-radius:9px}
+.desktop-rail{display:flex;flex-direction:column;gap:5px;padding:10px 6px;background:#123b45;color:#d9eef0;min-height:0}
+.desktop-rail button{display:grid;justify-items:center;align-content:center;gap:5px;min-height:54px;padding:4px;background:transparent;color:inherit;border-radius:9px;font-size:12px}
+.desktop-rail button:hover,.desktop-rail button[aria-pressed=true]{background:#28736e;color:white}
+#desktop-settings{margin-top:auto}
+.rail-icon{position:relative;display:block;width:19px;height:19px}
+.rail-chat::before,.rail-chat::after,.rail-folder,.rail-people::before,.rail-people::after{border:1.5px solid currentColor;border-radius:4px}
+.rail-chat::before,.rail-chat::after,.rail-people::before,.rail-people::after{position:absolute;content:""}
+.rail-chat::before{inset:1px 5px 5px 1px}
+.rail-chat::after{inset:6px 1px 1px 5px;background:#123b45}
+.rail-folder{height:13px;margin-top:6px}
+.rail-folder::before{content:"";position:absolute;left:0;top:-5px;width:7px;border-top:2px solid currentColor}
+.rail-people::before{width:6px;height:6px;top:0;left:5px;border-radius:50%}
+.rail-people::after{inset:9px 1px 0;border-radius:7px 7px 3px 3px}
+.rail-settings{font:19px/19px "Segoe UI Symbol",sans-serif}
+.desktop .sidebar{padding:14px 11px 0;min-width:0;background:var(--panel)}
+.desktop .brand,.desktop .node-status,.desktop #peer-details,.desktop #group-details{display:none}
+.desktop .contact-heading h2{font-size:17px;color:var(--ink);font-weight:650}
+.desktop .contact-heading{gap:5px;margin-bottom:8px}
+.desktop .contact-heading .quiet{padding:0 6px}
+.desktop #add{width:32px}
+.desktop .search{border:1px solid var(--line);border-radius:8px;background:white;padding:0 8px;margin-bottom:8px}
+.desktop .search input{min-height:37px;padding:6px 0}
+.desktop .search span{font-size:20px}
+.desktop-filters{display:flex;gap:4px;margin-bottom:6px}
+.desktop-filters button{min-height:32px;padding:0 9px;border-radius:7px;color:var(--muted);background:none;font-size:12px}
+.desktop-filters button:hover,.desktop-filters button[aria-pressed=true]{background:#e1efeb;color:var(--blue-dark)}
+.desktop #contacts{margin:0;padding:0}
+.desktop .contact{gap:8px;padding:8px 7px;border:1px solid transparent;border-radius:9px;margin:0 0 4px}
+.desktop .contact.active{background:#dfeeea;border-color:#d2e5e1;box-shadow:none}
+.desktop .contact:hover{background:#e8f1ef}
+.desktop .avatar{width:36px;height:36px;border-radius:10px;background:#e1ecef;color:var(--blue-dark);font-size:15px}
+.desktop .group-avatar{background:#dceee7;color:#276447}
+.desktop .contact-copy strong{font-size:13px}
+.desktop .contact-meta{font-size:10px}
+.desktop .sidebar-foot{padding-block:10px}
+.desktop .chat{height:auto;min-height:0;min-width:0;background:#f1f6f6}
+.desktop .chat-header{min-height:65px;padding:9px 16px;gap:8px;background:white;border-bottom:1px solid var(--line)}
+.desktop .chat-header h2{font-size:17px}
+.desktop .chat-header .quiet{min-height:34px;padding:0 10px}
+.desktop .chat-header [aria-pressed=true],.desktop .chat-header [aria-expanded=true]{background:#dfeeea;color:var(--blue-dark)}
+.desktop .peer-heading{min-width:0}
+.desktop .peer-heading h2{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.desktop .messages{padding:18px 18px 20px}
+.desktop .bubble{background:white;border-color:var(--line);border-radius:5px 12px 12px 12px}
+.desktop .out .bubble{background:#dfeeea;border-color:#d2e5e1;border-radius:12px 5px 12px 12px}
+.desktop .composer{margin:0 13px 13px;padding:7px 9px;background:white;border-radius:11px}
+.desktop .mode-tabs{background:#edf3f3}
+.desktop .mode-tabs button[aria-pressed=true]{color:var(--blue-dark)}
+.desktop .file-card{background:white;border-radius:11px}
+.desktop .out .file-card{background:#e6f1ee}
+.desktop-preview{display:grid;flex:none;place-items:center;min-height:0;padding:0;background:transparent;border-radius:9px}
+.desktop-preview img{display:block}
+.desktop-panel{
+  min-height:0;min-width:0;overflow:auto;background:white;border-left:1px solid var(--line);
+  padding:12px;
+}
+.desktop-panel header{display:flex;align-items:center;justify-content:space-between;gap:5px}
+.desktop-panel h2,.desktop-panel h3,.desktop-dialog-list h3{margin:0;font-size:14px}
+.desktop-panel h3,.desktop-dialog-list h3{margin-top:15px}
+.desktop-panel p,.desktop-dialog-list p{padding:5px 0;font-size:13px}
+.desktop-panel .secondary{margin-top:15px}
+.desktop-info-row{
+  display:flex;align-items:center;justify-content:space-between;gap:9px;width:100%;padding:7px 2px;
+  border-bottom:1px solid var(--line);overflow-wrap:anywhere;text-align:left;font-size:13px;
+}
+button.desktop-info-row{background:transparent;color:var(--ink)}
+button.desktop-info-row:hover{background:#e8f1ef}
+.desktop-info-row>span{flex:none;font-size:11px;max-width:55%;text-align:right}
+.desktop-dialog-actions{display:flex;flex-wrap:wrap;gap:8px}
+.desktop-dialog-list{max-height:54vh;overflow:auto;margin-top:10px}
+.desktop-dialog-list .quiet{min-height:30px;white-space:normal;text-align:left;overflow-wrap:anywhere}
+.desktop .desktop-selecting .composer{display:none}
+.desktop-selection{
+  display:flex;align-items:center;gap:8px;padding:8px 10px;margin:0 13px 13px;
+  background:white;border:1px solid var(--line);border-radius:10px;
+}
+.desktop-selection strong{margin-right:auto}
+.desktop .desktop-check{appearance:auto;margin:10px 3px 0;min-height:0;width:17px;height:17px;flex:none;accent-color:var(--blue)}
+.desktop .message-row.picked{background:#d9ebe7;border-radius:9px}
+.desktop .desktop-selecting .message-row:has(.desktop-check){cursor:pointer}
+.desktop .desktop-selecting .desktop-preview{cursor:inherit}
+@media(max-width:1000px){
+  .desktop .workspace.desktop-has-panel{grid-template-columns:68px clamp(215px,23vw,304px) minmax(0,1fr)}
+  .desktop .desktop-panel{position:absolute;z-index:4;inset:54px 0 0 auto;width:min(245px,75%);box-shadow:-8px 0 24px #18373e20}
+}
+@media(max-width:700px){
+  .desktop .workspace,.desktop .workspace.desktop-has-panel{grid-template-columns:54px minmax(0,1fr)}
+  .desktop .workspace:not(.selected) .chat,.desktop .workspace.selected .sidebar{display:none}
+  .desktop .workspace.selected .chat{display:flex;height:auto}
+  .desktop #back{display:block}
+  .desktop .desktop-rail{padding-inline:3px}
+  .desktop .chat-header{padding-inline:7px}
+  .desktop .chat-header .avatar{display:none}
+  .desktop .chat-header .quiet{padding-inline:5px}
+  .desktop .messages{padding-inline:9px}
+  .desktop .desktop-wordmark>span:last-child{display:none}
+}

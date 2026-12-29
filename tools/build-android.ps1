@@ -1,19 +1,37 @@
-param([string]$BaseToolchain = 'C:\Users\lvzhiyuan\WorkBuddy\2026-09-06-18-01-12\gmmff-chat\toolchain')
+param(
+  [string]$BaseToolchain = '',
+  [string]$JavaHome = $env:JAVA_HOME,
+  [string]$AndroidSdk = $env:ANDROID_HOME
+)
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path $PSScriptRoot -Parent
 $androidGradle = Get-Content -LiteralPath "$projectRoot\mobile\android\app\build.gradle" -Raw
 $versionMatch = [regex]::Match($androidGradle, "(?m)^\s*versionName\s+'([^']+)'")
 if (!$versionMatch.Success) { throw 'Android versionName not found in app/build.gradle.' }
 $packageVersion = $versionMatch.Groups[1].Value
-$env:JAVA_HOME = "$BaseToolchain\jdk-17.0.20.1+1"
-$env:ANDROID_HOME = "$BaseToolchain\sdk"
+if ($BaseToolchain) {
+  $javaFolder = Get-ChildItem -LiteralPath $BaseToolchain -Directory -Filter 'jdk-17*' |
+    Sort-Object Name -Descending | Select-Object -First 1
+  if (!$javaFolder) { throw 'No jdk-17 directory found under -BaseToolchain.' }
+  $JavaHome = $javaFolder.FullName
+  $AndroidSdk = Join-Path $BaseToolchain 'sdk'
+} elseif (!$AndroidSdk) {
+  $AndroidSdk = $env:ANDROID_SDK_ROOT
+}
+if (!$JavaHome -or !(Test-Path -LiteralPath (Join-Path $JavaHome 'bin\java.exe') -PathType Leaf)) {
+  throw 'Set JAVA_HOME or specify -JavaHome for JDK 17.'
+}
+if (!$AndroidSdk -or !(Test-Path -LiteralPath $AndroidSdk -PathType Container)) {
+  throw 'Set ANDROID_HOME or specify -AndroidSdk.'
+}
+$env:JAVA_HOME = (Resolve-Path -LiteralPath $JavaHome).Path
+$env:ANDROID_HOME = (Resolve-Path -LiteralPath $AndroidSdk).Path
 $env:ANDROID_SDK_ROOT = $env:ANDROID_HOME
 $env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
 New-Item -ItemType Directory -Force "$projectRoot\build\tmp" | Out-Null
-# JDK 17 AF_UNIX loopback fails with Windows 8.3 TEMP paths on this host.
+# Keep Java's loopback socket paths away from Windows short TEMP paths.
 $taskJavaOptions = "-Djava.io.tmpdir=$projectRoot\build\tmp -Djdk.net.unixdomain.tmpdir=$projectRoot\build\tmp"
 $env:JAVA_TOOL_OPTIONS = "$env:JAVA_TOOL_OPTIONS $taskJavaOptions".Trim()
-if (!(Test-Path -LiteralPath "$env:JAVA_HOME\bin\java.exe")) { throw 'JDK 17 not found; provide -BaseToolchain.' }
 $sdkEscaped = $env:ANDROID_HOME.Replace('\','\\').Replace(':','\:')
 Set-Content -LiteralPath "$projectRoot\mobile\android\local.properties" -Value "sdk.dir=$sdkEscaped" -Encoding ascii
 Copy-Item "$projectRoot\desktop\ui\*" -Destination "$projectRoot\mobile\android\app\src\main\assets" -Force
