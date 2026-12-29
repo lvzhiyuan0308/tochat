@@ -9,6 +9,11 @@ class History(context: Context) : SQLiteOpenHelper(context, "history.sqlite", nu
     override fun onConfigure(db: SQLiteDatabase) { db.execSQL("PRAGMA synchronous=FULL") }
     override fun onOpen(db: SQLiteDatabase) {
         super.onOpen(db)
+        db.execSQL("CREATE TABLE IF NOT EXISTS group_messages(grp TEXT NOT NULL,id TEXT NOT NULL,sender TEXT NOT NULL,nick TEXT NOT NULL,text TEXT NOT NULL,ts INTEGER NOT NULL,PRIMARY KEY(grp,sender,id))")
+        db.execSQL("CREATE TABLE IF NOT EXISTS group_deleted(grp TEXT NOT NULL,id TEXT NOT NULL,sender TEXT NOT NULL,PRIMARY KEY(grp,sender,id))")
+        db.execSQL("CREATE INDEX IF NOT EXISTS group_messages_time ON group_messages(grp,ts DESC)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS messages_peer_time ON messages(peer,ts DESC)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS transfers_peer_time ON transfers(peer,ts DESC) WHERE hidden=0")
         db.execSQL("CREATE TABLE IF NOT EXISTS network_events(id INTEGER PRIMARY KEY,time INTEGER NOT NULL,event TEXT NOT NULL,peer TEXT NOT NULL,detail TEXT NOT NULL)")
     }
     override fun onCreate(db: SQLiteDatabase) {
@@ -56,6 +61,11 @@ class History(context: Context) : SQLiteOpenHelper(context, "history.sqlite", nu
         }
     }
     fun first(sql: String, vararg args: Any?) = rows(sql, *args).firstOrNull()
+    fun peerPreview(peer: String): JSONObject? {
+        val message = first("SELECT substr(text,1,160) AS preview,ts FROM messages WHERE peer=? ORDER BY ts DESC,rowid DESC LIMIT 1",peer)
+        val file = first("SELECT '[文件] ' || name AS preview,ts FROM transfers WHERE peer=? AND hidden=0 ORDER BY ts DESC,rowid DESC LIMIT 1",peer)
+        return if (file != null && (message == null || file.getLong("ts") > message.getLong("ts"))) file else message
+    }
     fun <T> transaction(fn: () -> T): T { writableDatabase.beginTransaction();try { val r=fn();writableDatabase.setTransactionSuccessful();return r }finally{writableDatabase.endTransaction()} }
     fun peer(peer: String, name: String = "") { run("INSERT OR IGNORE INTO peers(peer,name) VALUES(?,?)", peer, name);if(name.isNotEmpty())run("UPDATE peers SET name=? WHERE peer=?",name,peer) }
     fun queue(peer: String, p: JSONObject, show: Boolean = true) { transaction {

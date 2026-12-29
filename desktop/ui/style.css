@@ -76,7 +76,11 @@ body.android{--bar:#2a6fa8}
 .android .delete-bar button{flex:1;background:#b3261e;color:#fff;border-radius:8px}
 .android .chat.selecting .chat-header,.android .chat.selecting .composer{display:none}
 .android .danger{color:#b3261e}
-.android .mode-switch.gone{display:none!important}
+.mode-switch.gone{display:none!important}
+#delete-error:empty{display:none}
+body:not(.android) #sheet{max-width:280px}
+body:not(.android) #sheet button{display:block;width:100%;background:transparent;text-align:left;border-radius:8px;padding:0 12px}
+body:not(.android) #sheet button:hover,body:not(.android) #sheet button:focus-visible{background:var(--panel)}
 .android #delete-dialog h2{font-size:17px;margin:0}
 .android dialog.sheet{width:100%;max-width:100%;margin:auto 0 0;padding:8px 0 max(8px,env(safe-area-inset-bottom));border:0;border-radius:16px 16px 0 0;max-height:70dvh}
 .android #sheet button{display:block;width:100%;min-height:48px;background:none;text-align:left;padding:0 20px;font-size:16px}
@@ -86,3 +90,33 @@ body.android{--bar:#2a6fa8}
 .android #scan-video{display:block;width:100%;aspect-ratio:1;object-fit:cover;background:#000;border-radius:12px;margin-top:12px}
 .danger{color:#b3261e}.android #remove-files-option,.android #remove-peer{display:none!important}
 .network-events{max-height:32vh;overflow:auto;background:var(--paper);padding:12px;border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.6 var(--mono)}
+
+.conversation-actions{display:flex;align-items:center;gap:4px}
+.conversation-actions .quiet{white-space:nowrap}
+.group-avatar,.contact.active .group-avatar{background:#dcefe8;color:#276447}
+.group-chat .compose-toolbar{display:none}
+.group-chat .queue-hint:empty{display:none}
+.group-file-sender{padding:8px 14px 0;color:var(--blue-dark);font-size:11px;overflow-wrap:anywhere}
+#groups-dialog{width:min(520px,calc(100% - 32px))}
+.group-row{display:flex;gap:8px;margin:12px 0;align-items:center}
+.group-row input,.group-row select{flex:1;min-width:0}
+.group-row select{min-height:44px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--white);color:var(--ink);font:inherit}
+.group-row button{flex-shrink:0}
+.group-feedback{background:var(--paper);border-radius:10px;padding:8px 12px;overflow-wrap:anywhere}
+.group-section{margin:16px 0}
+.group-section h3{margin:0;font-size:14px;font-weight:600}
+.group-section-heading{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.group-members{max-height:35dvh;overflow:auto;border:1px solid var(--line);border-radius:12px;padding:0 10px}
+.group-member{display:flex;align-items:center;gap:8px;min-height:44px;padding:4px 0;border-bottom:1px solid var(--line)}
+.group-member:last-child{border-bottom:0}
+.group-member-copy{flex:1;min-width:0;overflow-wrap:anywhere}
+.group-member-copy small{display:block;color:var(--muted);margin-top:4px}
+.group-member button{flex-shrink:0;padding:0 8px}
+#group-leave{width:100%;margin-top:8px}
+.android .contact-heading{position:static;padding:0 12px;min-height:44px;border-bottom:1px solid var(--line);z-index:auto}
+.android .contact-heading h2{display:block;font-size:14px;color:var(--ink)}
+.android #add{width:44px;height:44px;background:transparent;color:var(--bar)}
+.android #contacts{padding:0 0 env(safe-area-inset-bottom)}
+.android #group-details{white-space:nowrap}
+
+.transfer-info,.transfer-members{width:100%;overflow-wrap:anywhere}.transfer-members{display:grid;gap:3px;max-height:9em;overflow:auto;border-top:1px solid var(--line);padding-top:6px}.notice{overflow-wrap:anywhere;max-height:7em;overflow:auto}

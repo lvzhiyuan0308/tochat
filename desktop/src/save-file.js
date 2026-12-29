@@ -45,7 +45,10 @@ export function createFileSaver(store,downloads,choose=chooseSavePath) {
   let saving=false;
   return async ({id,peer})=>{
     if(saving)throw new Error('保存窗口已打开，请先完成或取消');
-    const t=store.get("SELECT * FROM transfers WHERE id=? AND peer=? AND inbound=1 AND status='complete'",id,peer);
+    const t=store.get(`SELECT t.* FROM transfers t WHERE t.id=? AND t.peer=? AND
+      ((t.inbound=1 AND t.status='complete') OR (t.inbound=0 AND EXISTS (
+        SELECT 1 FROM group_messages m WHERE m.grp=t.peer AND m.id=t.id AND m.sender='self')))
+      `,id,peer);
     if(!t)throw new Error('附件尚未接收完成或不存在');
     const source=path.resolve(t.path),root=path.resolve(downloads),relative=path.relative(root,source);
     if(!relative||relative.startsWith('..'+path.sep)||relative==='..'||path.isAbsolute(relative))throw new Error('附件路径无效');

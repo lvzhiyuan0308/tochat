@@ -4,6 +4,8 @@ export class Store {
     this.db=new DatabaseSync(path);
     this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
       CREATE TABLE IF NOT EXISTS peers(peer TEXT PRIMARY KEY,name TEXT NOT NULL DEFAULT '',capabilities TEXT NOT NULL DEFAULT '[]',allow_ai INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS group_messages(grp TEXT NOT NULL,id TEXT NOT NULL,sender TEXT NOT NULL,nick TEXT NOT NULL,text TEXT NOT NULL,ts INTEGER NOT NULL,PRIMARY KEY(grp,sender,id));
+      CREATE TABLE IF NOT EXISTS group_deleted(grp TEXT NOT NULL,id TEXT NOT NULL,sender TEXT NOT NULL,PRIMARY KEY(grp,sender,id));
       CREATE TABLE IF NOT EXISTS requests(peer TEXT PRIMARY KEY,message TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS messages(id TEXT NOT NULL,peer TEXT NOT NULL,direction TEXT NOT NULL,kind TEXT NOT NULL,text TEXT NOT NULL,status TEXT NOT NULL,ts INTEGER NOT NULL,total INTEGER,PRIMARY KEY(id,peer));
       CREATE TABLE IF NOT EXISTS outbox(id TEXT NOT NULL,peer TEXT NOT NULL,packet TEXT NOT NULL,last_attempt INTEGER NOT NULL DEFAULT 0,attempts INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(id,peer));
@@ -28,6 +30,9 @@ export class Store {
     add('peers','allow_dsh','INTEGER NOT NULL DEFAULT 0');
     add('peers','allow_dsh_files','INTEGER NOT NULL DEFAULT 0');
     add('peers','allow_model_images','INTEGER NOT NULL DEFAULT 0');
+    this.db.exec(`CREATE INDEX IF NOT EXISTS messages_peer_time ON messages(peer,ts DESC);
+      CREATE INDEX IF NOT EXISTS transfers_peer_time ON transfers(peer,ts DESC) WHERE hidden=0;
+      CREATE INDEX IF NOT EXISTS group_messages_time ON group_messages(grp,ts DESC);`);
     this.db.exec('PRAGMA user_version=2');
     this.db.exec("UPDATE transfers SET status='interrupted' WHERE status IN ('offered','transferring');");
   }
@@ -35,6 +40,11 @@ export class Store {
   run(sql,...args){return this.db.prepare(sql).run(...args);}
   all(sql,...args){return this.db.prepare(sql).all(...args);}
   get(sql,...args){return this.db.prepare(sql).get(...args);}
+  peerPreview(peer){
+    const message=this.get('SELECT substr(text,1,160) AS preview,ts FROM messages WHERE peer=? ORDER BY ts DESC,rowid DESC LIMIT 1',peer);
+    const file=this.get("SELECT '[文件] ' || name AS preview,ts FROM transfers WHERE peer=? AND hidden=0 ORDER BY ts DESC,rowid DESC LIMIT 1",peer);
+    return file&&(!message||file.ts>message.ts)?file:message;
+  }
   peer(peer,name=''){this.run("INSERT INTO peers(peer,name) VALUES(?,?) ON CONFLICT(peer) DO UPDATE SET name=CASE WHEN excluded.name='' THEN peers.name ELSE excluded.name END",peer,name);}
   queue(peer,p,show=true){
     this.transaction(()=>{

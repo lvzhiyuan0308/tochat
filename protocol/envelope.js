@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto';
 export const MAX_BODY_BYTES = 65536;
-export const TYPES = new Set(['chat','ack','hello','agent.request','agent.cancel','stream.begin','stream.chunk','stream.end','stream.error']);
+export const TYPES = new Set(['chat','group.chat','group.chunk','group.fileAck','ack','hello','agent.request','agent.cancel','stream.begin','stream.chunk','stream.end','stream.error']);
 export function envelope(t, body, id = randomUUID()) { return {v:1,id,t,ts:Date.now(),body}; }
 export function validate(p) {
   if (!p || p.v !== 1 || !TYPES.has(p.t) || typeof p.id !== 'string' || p.id.length > 80 || !p.id || !Number.isSafeInteger(p.ts) || !p.body || typeof p.body !== 'object' || Array.isArray(p.body)) throw new Error('Invalid ToChat envelope');
   const b=p.body;
-  if ((p.t==='chat'||p.t==='agent.request') && (typeof b.text!=='string'||!b.text.trim()||Buffer.byteLength(b.text)>16384)) throw new Error('Message must contain 1–16384 bytes');
+  if ((p.t==='chat'||p.t==='group.chat'||p.t==='agent.request') && (typeof b.text!=='string'||!b.text.trim()||Buffer.byteLength(b.text)>16384)) throw new Error('Message must contain 1–16384 bytes');
   if(p.t==='agent.request'&&b.session!==undefined&&(typeof b.session!=='string'||!/^[A-Za-z0-9-]{1,80}$/.test(b.session)))throw new Error('Invalid AI session');
   if(p.t==='agent.request'&&b.mode!==undefined&&!['agent','model'].includes(b.mode))throw new Error('Invalid AI mode');
   if(p.t==='agent.cancel'&&(typeof b.stream!=='string'||!b.stream||b.stream.length>80))throw new Error('Invalid cancellation');

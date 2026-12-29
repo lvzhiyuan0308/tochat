@@ -46,7 +46,7 @@ class MainActivity : Activity() {
                     try{val t=(ToxService.runtime?:error("节点未启动")).request(JSONObject().put("op","filePreview").put("id",u.getQueryParameter("id")?:"").put("peer",u.getQueryParameter("peer")?:""));return WebResourceResponse(t.getString("mime"),null,200,"OK",mapOf("Cache-Control" to "no-store","X-Content-Type-Options" to "nosniff"),File(t.getString("path")).inputStream())}
                     catch(_:Exception){return WebResourceResponse("text/plain","UTF-8",404,"Not Found",emptyMap(),"No preview".byteInputStream())}
                 }
-                if(u.scheme!="https"||u.host!="tochat.local"||p !in listOf("index.html","style.css","app.js","markdown.js","qrcode.js","jsQR.js"))return WebResourceResponse("text/plain","UTF-8",403,"Forbidden",emptyMap(),"Blocked".byteInputStream())
+                if(u.scheme!="https"||u.host!="tochat.local"||p !in listOf("index.html","style.css","app.js","groups.js","markdown.js","qrcode.js","jsQR.js"))return WebResourceResponse("text/plain","UTF-8",403,"Forbidden",emptyMap(),"Blocked".byteInputStream())
                 val type=if(p.endsWith(".html"))"text/html" else if(p.endsWith(".css"))"text/css" else "application/javascript"
                 return WebResourceResponse(type,"UTF-8",200,"OK",mapOf("Cache-Control" to "no-store","Content-Security-Policy" to "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'none'; object-src 'none'"),assets.open(p))
             }
@@ -70,7 +70,7 @@ class MainActivity : Activity() {
                 }
             }}
             override fun onPermissionRequestCanceled(request:PermissionRequest){if(cameraRequest==request)cameraRequest=null}
-            override fun onShowFileChooser(view:WebView,callback:ValueCallback<Array<Uri>>,params:FileChooserParams):Boolean {chooser?.onReceiveValue(null);chooser=callback;picking=true;try{startActivityForResult(Intent(Intent.ACTION_GET_CONTENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE),11)}catch(_:Exception){picking=false;chooser=null;callback.onReceiveValue(null)};return true}}
+            override fun onShowFileChooser(view:WebView,callback:ValueCallback<Array<Uri>>,params:FileChooserParams):Boolean {chooser?.onReceiveValue(null);chooser=callback;picking=true;val mime=if(params.acceptTypes.contains("image/*"))"image/*" else "*/*";try{startActivityForResult(Intent(Intent.ACTION_GET_CONTENT).setType(mime).addCategory(Intent.CATEGORY_OPENABLE),11)}catch(_:Exception){picking=false;chooser=null;callback.onReceiveValue(null)};return true}}
         web.loadUrl("https://tochat.local/")
         requestBatteryExemption()
     }
@@ -109,7 +109,7 @@ class MainActivity : Activity() {
                 "pickFile"->{filePeer=c.getString("peer");runOnUiThread{picking=true;startActivityForResult(Intent(Intent.ACTION_GET_CONTENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE),12)};return "{\"ok\":true}"}
                 "saveFile"->{val t=(ToxService.runtime?:error("节点未启动")).request(JSONObject(c.toString()).put("op","filePath"));exportPath=t.getString("path");runOnUiThread{picking=true;startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/octet-stream").addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE,t.getString("name")),13)};return "{\"ok\":true}"}
             }
-            check(c.getString("op") in listOf("snapshot","add","accept","reject","name","chat","agent.request","cancelAI","acceptFile","cancelFile","retryFile","hideTransfer","restoreTransfer","clearHistory","deleteItems","setAlias","removePeer","networkDiagnostics","retryNetwork","setBootstrap")){"Unknown UI operation"}
+            check(c.getString("op") in listOf("snapshot","add","accept","reject","name","chat","agent.request","cancelAI","acceptFile","cancelFile","retryFile","hideTransfer","restoreTransfer","clearHistory","deleteItems","setAlias","removePeer","networkDiagnostics","retryNetwork","setBootstrap","groupState","groupCreate","groupInvite","groupAccept","groupReject","groupRename","groupKick","groupFile","groupRetryFile","groupSend","groupLeave","groupDeleteMessage")){"Unknown UI operation"}
             return (ToxService.runtime?:error("正在启动节点，请稍候")).request(c).toString()
         }catch(e:Exception){return JSONObject().put("error",e.cause?.message?:e.message?:"节点错误").toString()}}
     }

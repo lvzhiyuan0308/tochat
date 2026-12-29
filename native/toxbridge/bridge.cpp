@@ -5,12 +5,15 @@
 #include <sodium.h>
 #include <atomic>
 #include <array>
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <filesystem>
 #include <fstream>
 #include <future>
 #include <map>
+#include <set>
+#include <algorithm>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -46,6 +49,7 @@ struct FileStream {
 struct Transfer {
   fs::path path;
   uint64_t size=0,done=0,read_position=0;
+  int64_t activity=0,probed=0,restart=0,reported=0;
   bool inbound=false,accepted=false,verify_existing=false;
   std::string name,file_id;
   std::unique_ptr<FileStream> io;
@@ -54,9 +58,12 @@ struct Node {
   Tox* tox=nullptr;std::string profile,password;std::thread worker;std::atomic<bool> running{true};
   std::mutex mutex;std::condition_variable wake;std::deque<std::shared_ptr<Task>> tasks;std::deque<json> events;
   std::map<std::pair<uint32_t,uint32_t>,Transfer> files;
+  std::chrono::steady_clock::time_point last_chunk{};
   std::string key(uint32_t f){uint8_t b[TOX_PUBLIC_KEY_SIZE];Tox_Err_Friend_Get_Public_Key e;if(!tox_friend_get_public_key(tox,f,b,&e))throw std::runtime_error("Unknown friend");return hex(b,sizeof(b));}
   uint32_t friendNo(const std::string& k){auto b=unhex(k,32);Tox_Err_Friend_By_Public_Key e;auto f=tox_friend_by_public_key(tox,b.data(),&e);if(e!=TOX_ERR_FRIEND_BY_PUBLIC_KEY_OK)throw std::runtime_error("Unknown friend");return f;}
   void emit(json j){std::lock_guard<std::mutex> l(mutex);if(events.size()>4096) {running=false;return;}events.push_back(std::move(j));}
+  #include "group_files.inc"
+  #include "file_watch.inc"
   void fail_file(uint32_t f,uint32_t no,const std::string& reason){
     Tox_Err_File_Control error;
     tox_file_control(tox,f,no,TOX_FILE_CONTROL_CANCEL,&error);
@@ -66,7 +73,9 @@ struct Node {
   void progress(uint32_t f,uint32_t no,Transfer& tr,uint64_t position){
     const auto previous=tr.done;
     tr.done=position;
-    if(position==tr.size || position/262144!=previous/262144){
+    tr.activity=nowMs();tr.probed=tr.restart=0;
+    if(position==tr.size || tr.activity-tr.reported>=500 || (position/262144!=previous/262144&&tr.activity-tr.reported>=100)){
+      tr.reported=tr.activity;
       emit({{"type","fileProgress"},{"peer",key(f)},{"number",no},{"done",position},{"size",tr.size}});
     }
   }
@@ -94,6 +103,7 @@ struct Node {
     }
     Tox_Err_Options_New oe;auto opts=tox_options_new(&oe);if(!opts)throw std::runtime_error("Options allocation failed");
     tox_options_set_ipv6_enabled(opts,true);tox_options_set_udp_enabled(opts,c.value("udp",true));tox_options_set_local_discovery_enabled(opts,true);
+    tox_options_set_experimental_groups_persistence(opts,true);
     if(c.contains("port")){tox_options_set_start_port(opts,c["port"]);tox_options_set_end_port(opts,c["port"]);}
     if(!saved.empty()){tox_options_set_savedata_type(opts,TOX_SAVEDATA_TYPE_TOX_SAVE);tox_options_set_savedata_data(opts,saved.data(),saved.size());}
     Tox_Err_New e;tox=tox_new(opts,&e);tox_options_free(opts);sodium_memzero(saved.data(),saved.size());if(!tox)throw std::runtime_error("tox_new failed: "+std::to_string(e));
@@ -103,12 +113,30 @@ struct Node {
     }catch(...){tox_kill(tox);tox=nullptr;throw;}
   }
   ~Node(){running=false;wake.notify_all();if(worker.joinable())worker.join();if(tox)tox_kill(tox);sodium_memzero(password.data(),password.size());}
+  std::string chatId(uint32_t g){uint8_t id[TOX_GROUP_CHAT_ID_SIZE]={0};tox_group_get_chat_id(tox,g,id,nullptr);return hex(id,sizeof(id));}
+  uint32_t groupNo(const std::string& id){std::vector<uint32_t> l(tox_group_get_group_list_size(tox));tox_group_get_group_list(tox,l.data());for(auto g:l)if(chatId(g)==id)return g;throw std::runtime_error("Unknown group");}
+  std::string member(uint32_t g,uint32_t p){uint8_t k[TOX_PUBLIC_KEY_SIZE]={0};tox_group_peer_get_public_key(tox,g,p,k,nullptr);return hex(k,sizeof(k));}
+  std::string nick(uint32_t g,uint32_t p){std::string s(tox_group_peer_get_name_size(tox,g,p,nullptr),'\0');tox_group_peer_get_name(tox,g,p,(uint8_t*)s.data(),nullptr);return s;}
+  std::string selfName(){std::string s(tox_self_get_name_size(tox),'\0');tox_self_get_name(tox,(uint8_t*)s.data());return s.empty()?"ToChat":s;}
+  json groups(){std::vector<uint32_t> l(tox_group_get_group_list_size(tox));tox_group_get_group_list(tox,l.data());json out=json::array();
+    for(auto g:l){std::string s(tox_group_get_name_size(tox,g,nullptr),'\0');tox_group_get_name(tox,g,(uint8_t*)s.data(),nullptr);std::string t(tox_group_get_topic_size(tox,g,nullptr),'\0');tox_group_get_topic(tox,g,(uint8_t*)t.data(),nullptr);out.push_back({{"group",chatId(g)},{"name",t.empty()?s:t},{"founder",tox_group_self_get_role(tox,g,nullptr)==TOX_GROUP_ROLE_FOUNDER}});}return out;}
   void callbacks(){
+    tox_callback_group_invite(tox,[](Tox*,uint32_t f,const uint8_t* d,size_t n,const uint8_t* name,size_t len,void* u){auto x=(Node*)u;x->emit({{"type","groupInvite"},{"peer",x->key(f)},{"invite",hex(d,n)},{"name",std::string((const char*)name,len)}});});
+    tox_callback_group_peer_join(tox,[](Tox*,uint32_t g,uint32_t p,void* u){((Node*)u)->joined(g,p);});
+    tox_callback_group_moderation(tox,[](Tox* t,uint32_t g,uint32_t,uint32_t target,Tox_Group_Mod_Event ev,void* u){auto x=(Node*)u;if(ev==TOX_GROUP_MOD_EVENT_KICK&&target==tox_group_self_get_peer_id(t,g,nullptr))x->emit({{"type","groupKicked"},{"group",x->chatId(g)}});});
+    // Tox removes the member before delivering this callback; the peer ID is still available.
+    tox_callback_group_peer_exit(tox,[](Tox*,uint32_t g,uint32_t p,Tox_Group_Exit_Type,const uint8_t*,size_t,const uint8_t*,size_t,void* u){((Node*)u)->departed(g,p);});
+    tox_callback_group_self_join(tox,[](Tox*,uint32_t,void* u){((Node*)u)->save();});
+    tox_callback_group_custom_private_packet(tox,[](Tox*,uint32_t g,uint32_t p,const uint8_t* d,size_t n,void* u){
+      auto x=(Node*)u;
+      try{x->privatePacket(g,p,d,n);}catch(const std::exception& e){x->emit({{"type","error"},{"message",e.what()}});}
+    });
+    tox_callback_group_custom_packet(tox,[](Tox*,uint32_t g,uint32_t p,const uint8_t* d,size_t n,void* u){if(n<2||d[0]!=160)return;auto x=(Node*)u;x->emit({{"type","groupPacket"},{"group",x->chatId(g)},{"member",x->member(g,p)},{"nick",x->nick(g,p)},{"data",std::string((const char*)d+1,n-1)}});});
     tox_callback_self_connection_status(tox,[](Tox*,Tox_Connection s,void* u){((Node*)u)->emit({{"type","selfConnection"},{"connection",(int)s}});});
     tox_callback_friend_connection_status(tox,[](Tox*,uint32_t f,Tox_Connection s,void* u){auto n=(Node*)u;if(s==TOX_CONNECTION_NONE){for(auto it=n->files.begin();it!=n->files.end();){if(it->first.first==f)it=n->files.erase(it);else ++it;}}n->emit({{"type","connection"},{"peer",n->key(f)},{"connection",(int)s}});});
     tox_callback_friend_request(tox,[](Tox*,const uint8_t* pk,const uint8_t* data,size_t len,void* u){((Node*)u)->emit({{"type","friendRequest"},{"peer",hex(pk,32)},{"message",std::string((const char*)data,len)}});});
     tox_callback_friend_name(tox,[](Tox*,uint32_t f,const uint8_t* data,size_t len,void* u){auto n=(Node*)u;n->emit({{"type","name"},{"peer",n->key(f)},{"name",std::string((const char*)data,len)}});});
-    tox_callback_friend_lossless_packet(tox,[](Tox*,uint32_t f,const uint8_t* data,size_t len,void* u){if(len<2||data[0]!=160)return;auto n=(Node*)u;n->emit({{"type","packet"},{"peer",n->key(f)},{"data",std::string((const char*)data+1,len-1)}});});
+    tox_callback_friend_lossless_packet(tox,[](Tox*,uint32_t f,const uint8_t* data,size_t len,void* u){if(len==34&&data[0]==161){((Node*)u)->fileSignal(f,data,len);return;}if(len<2||data[0]!=160)return;auto n=(Node*)u;n->emit({{"type","packet"},{"peer",n->key(f)},{"data",std::string((const char*)data+1,len-1)}});});
     tox_callback_file_recv(tox,[](Tox*,uint32_t f,uint32_t no,uint32_t kind,uint64_t size,const uint8_t* name,size_t len,void* u){
       auto n=(Node*)u;Tox_Err_File_Control e;
       if(kind!=TOX_FILE_KIND_DATA || size>1024ULL*1024*1024){tox_file_control(n->tox,f,no,TOX_FILE_CONTROL_CANCEL,&e);return;}
@@ -123,7 +151,15 @@ struct Node {
       n->emit({{"type","fileOffer"},{"peer",n->key(f)},{"number",no},{"name",filename},{"size",size},{"fileId",tr.file_id}});
       n->files[{f,no}]=std::move(tr);
     });
-    tox_callback_file_recv_control(tox,[](Tox*,uint32_t f,uint32_t no,Tox_File_Control c,void* u){auto n=(Node*)u;if(c==TOX_FILE_CONTROL_CANCEL){n->files.erase({f,no});n->emit({{"type","fileCancelled"},{"peer",n->key(f)},{"number",no}});}});
+    tox_callback_file_recv_control(tox,[](Tox*,uint32_t f,uint32_t no,Tox_File_Control c,void* u){auto n=(Node*)u;auto it=n->files.find({f,no});if(it==n->files.end())return;
+      if(c==TOX_FILE_CONTROL_CANCEL){
+        const auto& t=it->second;
+        const bool retry=t.inbound&&t.restart&&nowMs()-t.restart<30000;
+        n->files.erase(it);n->emit({{"type",retry?"fileInterrupted":"fileCancelled"},{"peer",n->key(f)},{"number",no}});
+      }else if(c==TOX_FILE_CONTROL_RESUME){
+        it->second.accepted=true;it->second.activity=nowMs();it->second.probed=0;
+        n->progress(f,no,it->second,it->second.done);
+      }});
     tox_callback_file_chunk_request(tox,[](Tox*,uint32_t f,uint32_t no,uint64_t pos,size_t len,void* u){
       auto n=(Node*)u;auto it=n->files.find({f,no});if(it==n->files.end()||it->second.inbound)return;auto& tr=it->second;
       if(len==0){n->emit({{"type","fileDone"},{"peer",n->key(f)},{"number",no},{"path",tr.path.u8string()},{"inbound",false}});n->files.erase(it);return;}
@@ -136,8 +172,10 @@ struct Node {
       tr.read_position=pos+len;
       Tox_Err_File_Send_Chunk e;
       if(!tox_file_send_chunk(n->tox,f,no,pos,bytes.data(),len,&e)){
-        n->fail_file(f,no,"Cannot send file chunk");return;
+        if(e==TOX_ERR_FILE_SEND_CHUNK_SENDQ||e==TOX_ERR_FILE_SEND_CHUNK_FRIEND_NOT_CONNECTED)return;
+        n->fail_file(f,no,tox_err_file_send_chunk_to_string(e));return;
       }
+      n->last_chunk=std::chrono::steady_clock::now();
       if(tr.done==0&&pos>0)n->emit({{"type","fileResumed"},{"peer",n->key(f)},{"number",no},{"offset",pos}});
       n->progress(f,no,tr,tr.read_position);
     });
@@ -159,6 +197,7 @@ struct Node {
         n->files.erase(it);return;
       }
       if(pos!=tr.done||pos>tr.size||len>tr.size-pos){n->fail_file(f,no,"Invalid received file offset");return;}
+      n->last_chunk=std::chrono::steady_clock::now();
       auto& stream=tr.io->stream;
       if(tr.verify_existing){
         char last;
@@ -210,6 +249,28 @@ struct Node {
       if(e==TOX_ERR_FRIEND_ADD_ALREADY_SENT)f=friendNo(c.at("peer"));else if(e!=TOX_ERR_FRIEND_ADD_OK)throw std::runtime_error("Accept friend failed");save();return {{"peer",key(f)}};
     }
     if(op=="name"){std::string name=c.at("name");Tox_Err_Set_Info e;if(!tox_self_set_name(tox,(const uint8_t*)name.data(),name.size(),&e))throw std::runtime_error("Invalid name");save();return {{"ok",true}};}
+    if(op=="groupStartV2"){startGroup(c);return {{"ok",true}};}
+    if(op=="groupReceiveV2"){receiveOffer(c);return {{"ok",true}};}
+    if(op=="groupStopV2"){stopGroup(c.at("group"),c.at("id"));return {{"ok",true}};}
+    if(op=="groups")return {{"groups",groups()}};
+    if(op=="groupCreate"){const std::string name=c.at("name"),me=selfName();Tox_Err_Group_New e;
+      auto g=tox_group_new(tox,TOX_GROUP_PRIVACY_STATE_PRIVATE,(const uint8_t*)name.data(),name.size(),(const uint8_t*)me.data(),me.size(),&e);
+      if(e!=TOX_ERR_GROUP_NEW_OK)throw std::runtime_error("Create group failed");save();return {{"group",chatId(g)}};}
+    if(op=="groupAccept"){const std::string h=c.at("invite"),me=selfName();auto d=unhex(h,h.size()/2);Tox_Err_Group_Invite_Accept e;
+      auto g=tox_group_invite_accept(tox,friendNo(c.at("peer")),d.data(),d.size(),(const uint8_t*)me.data(),me.size(),nullptr,0,&e);
+      if(e!=TOX_ERR_GROUP_INVITE_ACCEPT_OK)throw std::runtime_error("Accept invite failed");save();return {{"group",chatId(g)}};}
+    if(op=="groupInvite"){if(!tox_group_invite_friend(tox,groupNo(c.at("group")),friendNo(c.at("peer")),nullptr))throw std::runtime_error("Invite failed");return {{"ok",true}};}
+    if(op=="groupSend"){const std::string data=c.at("data");std::vector<uint8_t> b={160};b.insert(b.end(),data.begin(),data.end());
+      Tox_Err_Group_Send_Custom_Packet error;
+      if(!tox_group_send_custom_packet(tox,groupNo(c.at("group")),true,b.data(),b.size(),&error)){
+        if(error==TOX_ERR_GROUP_SEND_CUSTOM_PACKET_DISCONNECTED)throw std::runtime_error("群聊连接已中断，请稍后重试");
+        if(error==TOX_ERR_GROUP_SEND_CUSTOM_PACKET_FAIL_SEND)throw std::runtime_error("群聊发送队列暂不可用，请稍后重试");
+        throw std::runtime_error(std::string("群聊发送失败：")+tox_err_group_send_custom_packet_to_string(error));
+      }
+      return {{"ok",true}};}
+    if(op=="groupRename"){const std::string n=c.at("name");if(!tox_group_set_topic(tox,groupNo(c.at("group")),(const uint8_t*)n.data(),n.size(),nullptr))throw std::runtime_error("Rename failed");save();return {{"ok",true}};}
+    if(op=="groupKick"){auto g=groupNo(c.at("group"));uint32_t p=c.at("pid");if(member(g,p)!=c.at("member").get<std::string>()||!tox_group_kick_peer(tox,g,p,nullptr))throw std::runtime_error("Kick failed");save();return {{"ok",true}};}
+    if(op=="groupLeave"){if(!tox_group_leave(tox,groupNo(c.at("group")),nullptr,0,nullptr))throw std::runtime_error("Leave failed");stopGroup(c.at("group"),"");save();return {{"ok",true}};}
     auto f=friendNo(c.at("peer"));
     if(op=="remove"){
       Tox_Err_Friend_Delete e;
@@ -239,7 +300,7 @@ struct Node {
       if(c.contains("fileId"))id=unhex(c.at("fileId"),TOX_FILE_ID_LENGTH);
       else randombytes_buf(id.data(),id.size());
       Transfer tr;
-      tr.path=p;tr.size=size;tr.name=name;tr.file_id=hex(id.data(),id.size());
+      tr.activity=nowMs();tr.path=p;tr.size=size;tr.name=name;tr.file_id=hex(id.data(),id.size());
       tr.io=std::make_unique<FileStream>(p,std::ios::in);
       Tox_Err_File_Send e;
       const auto no=tox_file_send(tox,f,TOX_FILE_KIND_DATA,size,id.data(),reinterpret_cast<const uint8_t*>(name.data()),name.size(),&e);
@@ -289,16 +350,20 @@ struct Node {
       tr.accepted=true;tr.verify_existing=verify;
       return {{"ok",true},{"offset",offset}};
     }
-    if(op=="cancelFile"){tox_file_control(tox,f,no,TOX_FILE_CONTROL_CANCEL,&e);files.erase(it);return {{"ok",true}};}
+    if(op=="cancelFile"){if(!tox_file_control(tox,f,no,TOX_FILE_CONTROL_CANCEL,&e))throw std::runtime_error("暂时无法取消，请重试");files.erase(it);return {{"ok",true}};}
     throw std::runtime_error("Unknown operation");
   }
   void loop(){
     while(running){
       std::deque<std::shared_ptr<Task>> batch;{std::lock_guard<std::mutex> l(mutex);batch.swap(tasks);}
       for(auto& t:batch){try{t->response.set_value(execute(t->command));}catch(const std::exception& e){t->response.set_value({{"error",e.what()}});}}
-      try{tox_iterate(tox,this);}catch(const std::exception& e){emit({{"type","error"},{"message",e.what()}});}
-      std::unique_lock<std::mutex> l(mutex);wake.wait_for(l,std::chrono::milliseconds(tox_iteration_interval(tox)),[this]{return !running||!tasks.empty();});
+      try{tox_iterate(tox,this);checkFiles();pumpTransfers();}catch(const std::exception& e){emit({{"type","error"},{"message",e.what()}});}
+      const bool transferring=!uploads.empty()||!downloadsV2.empty()||std::chrono::steady_clock::now()-last_chunk<std::chrono::seconds(1);
+      const auto interval=std::chrono::milliseconds(transferring?2u:tox_iteration_interval(tox));
+      std::unique_lock<std::mutex> l(mutex);
+      wake.wait_for(l,interval,[this]{return !running||!tasks.empty();});
     }
+    for(auto& [k,r]:downloadsV2)try{checkpoint(r);}catch(...){}
     try{save();}catch(const std::exception& e){emit({{"type","error"},{"message",e.what()}});}
     std::lock_guard<std::mutex> l(mutex);for(auto& t:tasks)t->response.set_value({{"error","Node stopped"}});tasks.clear();
   }

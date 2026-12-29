@@ -7,7 +7,7 @@ import { Store } from '../shared/storage.js';
 import { Engine } from '../desktop/src/engine.js';
 import { envelope } from '../protocol/envelope.js';
 const peer='A'.repeat(64);
-class FakeNode {constructor(){this.sent=[];}call(c){if(c.op==='info')return {address:'id',connection:2,friends:[{peer,name:'Friend',connection:0}]};if(c.op==='send')this.sent.push(JSON.parse(c.data));return {ok:true};}poll(){return [];}close(){}}
+class FakeNode {constructor(){this.sent=[];}call(c){if(c.op==='groups')return {groups:[]};if(c.op==='info')return {address:'id',connection:2,friends:[{peer,name:'Friend',connection:0}]};if(c.op==='send')this.sent.push(JSON.parse(c.data));return {ok:true};}poll(){return [];}close(){}}
 test('a dropped peer triggers a throttled bootstrap even while the node stays online',()=>{
   const node=new FakeNode(),attempts=[];
   const call=node.call.bind(node);
@@ -80,7 +80,10 @@ test('duplicate incoming messages are committed once and acknowledged again',()=
 test('reassembles AI chunks arriving after the end marker and rejects unsolicited streams',()=>{
   const store=new Store(':memory:');const node=new FakeNode();const engine=new Engine(node,store,{name:'Test',downloads:'.'});const {id}=engine.action({op:'agent.request',peer,mode:'model',text:'hello'});
   engine.receive(peer,envelope('stream.end',{stream:id,total:2}));engine.receive(peer,envelope('stream.chunk',{stream:id,seq:1,text:'世界'}));assert.equal(store.get("SELECT status FROM messages WHERE kind='stream'").status,'streaming');engine.receive(peer,envelope('stream.chunk',{stream:id,seq:0,text:'你好'}));assert.equal(store.get("SELECT text FROM messages WHERE kind='stream'").text,'你好世界');assert.equal(store.get("SELECT status FROM messages WHERE kind='stream'").status,'stored');
-  assert.throws(()=>engine.receive(peer,envelope('stream.chunk',{stream:'unknown',seq:0,text:'x'})));engine.close();
+  // Deleted requests and unsolicited streams must not recreate messages or retain chunks.
+  engine.receive(peer,envelope('stream.chunk',{stream:'unknown',seq:0,text:'x'}));
+  assert.equal(store.get("SELECT 1 FROM messages WHERE id='unknown-reply'"),undefined);
+  assert.equal(store.get("SELECT 1 FROM chunks WHERE stream='unknown'"),undefined);engine.close();
 });
 test('AI is denied until a friend is explicitly authorized',async()=>{
   const store=new Store(':memory:');const engine=new Engine(new FakeNode(),store,{name:'Test',downloads:'.',llm:{baseURL:'http://127.0.0.1:1',model:'test'}});const p=envelope('agent.request',{mode:'model',text:'hello'});engine.receive(peer,p);await new Promise(r=>setImmediate(r));const out=store.all('SELECT packet FROM outbox').map(r=>JSON.parse(r.packet));assert.equal(out.length,1);assert.equal(out[0].t,'stream.error');assert.match(out[0].body.text,/尚未授权/);engine.close();

@@ -74,7 +74,7 @@ const server=http.createServer(async(req,res)=>{
     if(!eq(cookie,token)){res.writeHead(401);res.end('请使用启动脚本输出的 ToChat 地址打开界面。');return;}
     if(req.method==='POST'&&req.headers.origin!=='http://'+allowed)throw new Error('Invalid origin');
     if(url.pathname==='/api/action'&&req.method==='POST'){
-      let raw='';for await(const chunk of req){raw+=chunk;if(Buffer.byteLength(raw)>100000)throw new Error('Request too large');}
+      let raw='';for await(const chunk of req){raw+=chunk;if(Buffer.byteLength(raw)>7500000)throw new Error('Request too large');}
       const c=JSON.parse(raw);if(['sendFile'].includes(c.op))throw new Error('Use the file picker');
       let r;
       if(c.op==='saveFile')r=await saveFile(c);
@@ -108,7 +108,8 @@ const server=http.createServer(async(req,res)=>{
     }
     if(req.method!=='GET'){res.writeHead(405);res.end();return;}
     if(url.pathname==='/api/preview'){
-      const t=engine.store.get("SELECT * FROM transfers WHERE id=? AND peer=? AND status='complete'",url.searchParams.get('id'),url.searchParams.get('peer'));
+      const t=engine.store.get(`SELECT t.* FROM transfers t WHERE t.id=? AND t.peer=? AND (t.status='complete' OR (t.inbound=0 AND EXISTS (
+        SELECT 1 FROM group_messages m WHERE m.grp=t.peer AND m.id=t.id AND m.sender='self')))`,url.searchParams.get('id'),url.searchParams.get('peer'));
       if(!t)throw new Error('图片尚未接收完成');
       res.setHeader('Content-Type',await imageMime(t.path));await pipeline(createReadStream(t.path),res);return;
     }
@@ -117,7 +118,7 @@ const server=http.createServer(async(req,res)=>{
       if(!t||!existsSync(t.path))throw new Error('文件不存在');
       res.setHeader('Content-Type','application/octet-stream');res.setHeader('Content-Disposition',"attachment; filename*=UTF-8''"+encodeURIComponent(t.name));await pipeline(createReadStream(t.path),res);return;
     }
-    const files={'/':'index.html','/app.js':'app.js','/markdown.js':'markdown.js','/style.css':'style.css','/qrcode.js':'qrcode.js','/jsQR.js':'jsQR.js'};
+    const files={'/':'index.html','/app.js':'app.js','/groups.js':'groups.js','/markdown.js':'markdown.js','/style.css':'style.css','/qrcode.js':'qrcode.js','/jsQR.js':'jsQR.js'};
     if(!files[url.pathname]){res.writeHead(404);res.end();return;}
     const filename=path.join(root,'desktop/ui',files[url.pathname]);res.setHeader('Content-Type',types[path.extname(filename)]||'application/octet-stream');res.end(readFileSync(filename));
   }catch(e){if(res.headersSent)res.destroy();else{res.writeHead(400,{'Content-Type':'application/json; charset=utf-8'});res.end(JSON.stringify({error:e.message}));}}

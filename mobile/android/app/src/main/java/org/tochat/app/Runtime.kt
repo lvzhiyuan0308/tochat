@@ -9,6 +9,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 class Runtime(private val context: Context) {
+    private val groups by lazy { Groups(db, ::call, java.io.File(context.filesDir,"downloads"),::recordNetwork) }
     private val executor=Executors.newSingleThreadScheduledExecutor()
     private var node=0L
     private lateinit var db: History
@@ -145,10 +146,12 @@ class Runtime(private val context: Context) {
             bootstrap(pendingBootstrap?:if(offline)"本机离线" else "联系人断线",
                 longOffline&&!waitingPeer&&!offline&&pendingBootstrap==null)
         }
-        flush()
+        flush();checkTransfers(now);groups.pump()
     }
     private fun event(e: JSONObject){val type=e.getString("type");val peer=e.optString("peer")
+        if(type.startsWith("group")){groups.event(e);return}
         if(peer.isNotEmpty()&&type!="friendRequest"&&!connections.containsKey(peer))return
+        if(type.startsWith("file")&&type!="fileOffer")fileEvent(e,peer,type)
         when(type){
             "selfConnection" -> {
                 val status=e.getInt("connection")
@@ -161,7 +164,7 @@ class Runtime(private val context: Context) {
                 connections[peer]=status
                 if(status!=0){
                     db.run("UPDATE outbox SET last_attempt=0 WHERE peer=?",peer)
-                    send(peer,Protocol.envelope("hello",JSONObject().put("name",name).put("capabilities",JSONArray(listOf("chat","file","file-resume")))))
+                    greet(peer)
                 }else db.run("UPDATE transfers SET status='interrupted' WHERE peer=? AND status IN ('offered','transferring')",peer)
             }
             "friendRequest" -> db.run("INSERT OR REPLACE INTO requests(peer,message) VALUES(?,?)",peer,e.getString("message"))
@@ -199,11 +202,60 @@ class Runtime(private val context: Context) {
         return result
     }
 
+    private val retries=mutableMapOf<String,Pair<Int,Long>>()
+    private val greetings=mutableMapOf<String,Long>()
+    private var nextCheck=0L
+    private fun greet(peer: String) {
+        try {
+            send(peer,Protocol.envelope("hello",JSONObject().put("name",name).put("capabilities",JSONArray(listOf("chat","file","file-resume")))))
+            greetings.remove(peer)
+        }catch(_:Exception){greetings[peer]=SystemClock.elapsedRealtime()+2000}
+    }
+    private fun checkTransfers(now: Long) {
+        if(now<nextCheck)return
+        nextCheck=now+1000
+        for((peer,time) in greetings.toMap()) {
+            if((connections[peer]?:0)==0)greetings.remove(peer) else if(now>=time)greet(peer)
+        }
+        for(row in db.rows("SELECT DISTINCT peer FROM transfers WHERE status='interrupted' AND inbound=0 AND file_id<>'' AND hidden=0")){
+            val peer=row.getString("peer")
+            if((connections[peer]?:0)!=0&&hasResume(peer))resumeOutgoing(peer)
+        }
+    }
+    private fun defer(id: String,permanent: Boolean=false) {
+        val n=(retries[id]?.first?:0)+1
+        retries[id]=n to if(permanent)Long.MAX_VALUE else SystemClock.elapsedRealtime()+listOf(2000,5000,10000,20000,30000)[minOf(n-1,4)]
+    }
+    private fun fileEvent(e: JSONObject,peer: String,type: String) {
+        val t=db.first("SELECT id,done,size,inbound FROM transfers WHERE peer=? AND number=? AND status IN ('offered','transferring')",peer,e.getInt("number"))?:return
+        val id=t.getString("id")
+        val label=when(type) {
+            "fileProgress" -> {if(e.getLong("done")>t.getLong("done"))retries.remove(id);return}
+            "fileInterrupted" -> {
+                db.run("UPDATE transfers SET status='interrupted' WHERE id=?",id)
+                if(t.getInt("inbound")==0)defer(id)
+                "等待重试"
+            }
+            "fileStalled" -> "停滞探测"
+            "fileResumed" -> "断点恢复"
+            "fileDone" -> {retries.remove(id);"已完成"}
+            "fileFailed" -> {defer(id,true);"失败 "+e.optString("message")}
+            "fileCancelled" -> {retries.remove(id);"已取消"}
+            else -> return
+        }
+        val bytes=if(type=="fileDone")t.getLong("size") else e.optLong("offset",t.getLong("done"))
+        recordNetwork("文件",peer,"$label · $bytes / "+t.getLong("size")+" B · "+transport[connections[peer]?:0])
+    }
     private fun resumeOutgoing(peer: String) {
-        val rows=db.rows("SELECT * FROM transfers WHERE peer=? AND inbound=0 AND status='interrupted' AND file_id<>'' AND hidden=0 ORDER BY rowid LIMIT 32",peer)
-        for(row in rows)try {
+        val now=SystemClock.elapsedRealtime()
+        val rows=db.rows("SELECT * FROM transfers WHERE peer=? AND inbound=0 AND status='interrupted' AND file_id<>'' AND hidden=0 ORDER BY rowid",peer)
+        for(row in rows.filter { (retries[it.getString("id")]?.second?:0L)<=now }.take(2))try {
             sendFile(command("sendFile",peer).put("path",row.getString("path")).put("name",row.getString("name")),row)
-        } catch(e: Exception){error(Exception("续传失败："+e.message))}
+            recordNetwork("文件",peer,"重新发起续传 · "+row.getLong("done")+" / "+row.getLong("size")+" B")
+        } catch(e: Exception){
+            defer(row.getString("id"),Regex("Original file changed|does not exist|Cannot open").containsMatchIn(e.message.orEmpty()))
+            recordNetwork("文件",peer,"续传失败 · "+e.message)
+        }
     }
 
     private fun receiveFileOffer(peer: String, event: JSONObject) {
@@ -264,6 +316,7 @@ class Runtime(private val context: Context) {
 
     private fun receive(peer: String,p: JSONObject){
         check(db.first("SELECT peer FROM peers WHERE peer=?",peer)!=null){"Unknown sender"};val b=p.getJSONObject("body");val t=p.getString("t");val id=p.getString("id")
+        if(t.startsWith("group."))return
         if(t=="ack"){db.transaction{db.run("DELETE FROM outbox WHERE id=? AND peer=?",b.getString("id"),peer);db.run("UPDATE messages SET status='delivered' WHERE id=? AND peer=? AND direction='out' AND status IN ('queued','sending')",b.getString("id"),peer)};return}
         if(t=="hello"){db.peer(peer,b.optString("name").take(128));val caps=b.optJSONArray("capabilities")?:JSONArray();val allowed=JSONArray();for(i in 0 until caps.length())if(caps.optString(i) in listOf("chat","file","agent","llm","ai-session","ai-cancel","ai-modes","dsh-chat","model-chat","model-vision","file-resume"))allowed.put(caps.getString(i));db.run("UPDATE peers SET capabilities=? WHERE peer=?",allowed.toString(),peer);if((connections[peer]?:0)!=0&&hasResume(peer))resumeOutgoing(peer);return}
         val duplicate=db.first("SELECT id FROM received WHERE id=? AND peer=?",id,peer)!=null
@@ -294,6 +347,7 @@ class Runtime(private val context: Context) {
     fun request(c: JSONObject): JSONObject = executor.submit<JSONObject>{ action(c) }.get(15,TimeUnit.SECONDS)
     private fun action(c: JSONObject): JSONObject {
         val op=c.getString("op");val peer=c.optString("peer")
+        if(op.startsWith("group")){check(::db.isInitialized&&node!=0L){"正在启动 Tox 节点"};return groups.action(c)}
         if(op in listOf("networkDiagnostics","retryNetwork","setBootstrap")){
             check(::db.isInitialized&&node!=0L){"正在启动 Tox 节点"}
             if(op=="networkDiagnostics")return JSONObject()
@@ -314,16 +368,17 @@ class Runtime(private val context: Context) {
         }
         if(op=="snapshot"){
             check(::db.isInitialized && node!=0L){errors.lastOrNull()?.optString("message")?:"正在启动 Tox 节点"}
-            val peers=JSONArray();for(p in db.rows("SELECT * FROM peers ORDER BY name")){val key=p.getString("peer");p.put("connection",connections[key]?:0).put("capabilities",JSONArray(p.getString("capabilities")));db.first("SELECT text AS preview,ts FROM messages WHERE peer=? ORDER BY ts DESC LIMIT 1",key)?.let{p.put("preview",it.getString("preview")).put("ts",it.getLong("ts"))};peers.put(p)}
-            return JSONObject().put("platform","android").put("name",name).put("address",info.getString("address")).put("connection",info.optInt("connection")).put("aiConfigured",false).put("realtime",prefs.getBoolean("realtime",true)).put("peers",peers).put("requests",JSONArray(db.rows("SELECT * FROM requests"))).put("messages",if(peer.isEmpty())JSONArray() else JSONArray(db.rows("SELECT * FROM (SELECT rowid AS sort,* FROM messages WHERE peer=? ORDER BY ts DESC,rowid DESC LIMIT 300) ORDER BY ts,sort",peer))).put("transfers",if(peer.isEmpty())JSONArray() else JSONArray(db.rows("SELECT * FROM transfers WHERE peer=? AND hidden=0 ORDER BY ts DESC,rowid DESC LIMIT 100",peer))).put("outbox",db.first("SELECT COUNT(*) AS n FROM outbox")!!.getInt("n")).put("errors",JSONArray(errors))
+            val peers=JSONArray();for(p in db.rows("SELECT * FROM peers ORDER BY name")){val key=p.getString("peer");p.put("connection",connections[key]?:0).put("capabilities",JSONArray(p.getString("capabilities")));db.peerPreview(key)?.let{p.put("preview",it.getString("preview")).put("ts",it.getLong("ts"))};peers.put(p)}
+            val snapshot=JSONObject().put("platform","android").put("name",name).put("address",info.getString("address")).put("connection",info.optInt("connection")).put("aiConfigured",false).put("realtime",prefs.getBoolean("realtime",true)).put("peers",peers).put("requests",JSONArray(db.rows("SELECT * FROM requests"))).put("messages",if(peer.isEmpty())JSONArray() else JSONArray(db.rows("SELECT * FROM (SELECT rowid AS sort,* FROM messages WHERE peer=? ORDER BY ts DESC,rowid DESC LIMIT 300) ORDER BY ts,sort",peer))).put("transfers",if(peer.isEmpty())JSONArray() else JSONArray(db.rows("SELECT * FROM transfers WHERE peer=? AND hidden=0 ORDER BY ts DESC,rowid DESC LIMIT 100",peer))).put("outbox",db.first("SELECT COUNT(*) AS n FROM outbox")!!.getInt("n")).put("errors",JSONArray(errors))
+            return groups.addToSnapshot(snapshot,c.optString("group"))
         }
         if(op=="add"){val r=call(command("add").put("address",Protocol.address(c.getString("address"))));db.peer(r.getString("peer"));val alias=c.optString("name").trim();if(alias.isNotEmpty())db.run("UPDATE peers SET alias=? WHERE peer=?",alias.take(60),r.getString("peer"));refresh();return r}
         if(op=="accept"){val r=call(command("accept",peer));db.peer(peer);db.run("DELETE FROM requests WHERE peer=?",peer);refresh();return r}
         if(op=="reject"){db.run("DELETE FROM requests WHERE peer=?",peer);return JSONObject().put("ok",true)}
         if(op=="name"){val n=c.getString("name").trim();check(n.isNotEmpty()&&n.toByteArray().size<=128){"名称需在 1–128 字节内"};call(command("name").put("name",n));name=n;prefs.edit().putString("name",name).commit();return JSONObject().put("ok",true)}
-        check(db.first("SELECT peer FROM peers WHERE peer=?",peer)!=null){"未找到联系人"}
+        check(op in listOf("filePath","filePreview")||db.first("SELECT peer FROM peers WHERE peer=?",peer)!=null){"未找到联系人"}
         if(op=="filePreview"){
-            val t=db.first("SELECT * FROM transfers WHERE id=? AND peer=? AND status='complete'",c.getString("id"),peer)?:error("图片未接收完成")
+            val t=db.first("SELECT t.* FROM transfers t WHERE t.id=? AND t.peer=? AND (t.status='complete' OR (t.inbound=0 AND EXISTS (SELECT 1 FROM group_messages m WHERE m.grp=t.peer AND m.id=t.id AND m.sender='self')))",c.getString("id"),peer)?:error("图片未接收完成")
             val f=File(t.getString("path"));check(f.isFile&&f.length()<=8*1024*1024){"图片过大或不存在"}
             val h=ByteArray(12);f.inputStream().use{it.read(h)}
             val mime=when {
@@ -335,7 +390,7 @@ class Runtime(private val context: Context) {
             }
             return JSONObject().put("path",f.path).put("mime",mime)
         }
-        if(op=="filePath"){val t=db.first("SELECT * FROM transfers WHERE id=? AND peer=? AND inbound=1 AND status='complete'",c.getString("id"),peer)?:error("文件不存在");return JSONObject().put("path",t.getString("path")).put("name",t.getString("name"))}
+        if(op=="filePath"){val t=db.first("SELECT t.* FROM transfers t WHERE t.id=? AND t.peer=? AND ((t.inbound=1 AND t.status='complete') OR (t.inbound=0 AND EXISTS (SELECT 1 FROM group_messages m WHERE m.grp=t.peer AND m.id=t.id AND m.sender='self')))",c.getString("id"),peer)?:error("文件不存在");return JSONObject().put("path",t.getString("path")).put("name",t.getString("name"))}
         if(op=="chat"||op=="agent.request"){
             val body=JSONObject().put("text",c.getString("text"))
             if(op=="agent.request"){
@@ -385,6 +440,7 @@ class Runtime(private val context: Context) {
                 check((connections[peer]?:0)!=0){"对方离线，请上线后重试"}
                 val request=command("sendFile",peer).put("path",t.getString("path")).put("name",t.getString("name"))
                 val previous=t.takeIf { it.getString("status")=="interrupted"&&it.getString("file_id").isNotEmpty()&&hasResume(peer) }
+                retries.remove(t.getString("id"))
                 return sendFile(request,previous)
             }
             db.run("UPDATE transfers SET hidden=? WHERE id=? AND peer=?",if(op=="hideTransfer")1 else 0,c.getString("id"),peer);return JSONObject().put("ok",true)

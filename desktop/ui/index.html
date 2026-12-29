@@ -1,17 +1,17 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>ToChat · 自己的连接</title><link rel="stylesheet" href="style.css"><script src="qrcode.js" defer></script><script src="jsQR.js" defer></script><script src="markdown.js" defer></script><script src="app.js" defer></script></head>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>ToChat · 自己的连接</title><link rel="stylesheet" href="style.css"><script src="qrcode.js" defer></script><script src="jsQR.js" defer></script><script src="markdown.js" defer></script><script src="groups.js" defer></script><script src="app.js" defer></script></head>
 <body>
 <div class="workspace">
-  <aside class="sidebar" aria-label="联系人">
-    <header class="brand"><div class="brandmark" aria-hidden="true"><i></i><i></i></div><div><h1>ToChat</h1><span>自己的连接</span></div><button id="search-toggle" class="icon-button android-only" aria-label="搜索联系人" hidden>⌕</button><button id="identity" class="icon-button" aria-label="我的身份与设置">⚙</button></header>
+  <aside class="sidebar" aria-label="会话">
+    <header class="brand"><div class="brandmark" aria-hidden="true"><i></i><i></i></div><div><h1>ToChat</h1><span>自己的连接</span></div><button id="search-toggle" class="icon-button android-only" aria-label="搜索会话" hidden>⌕</button><button id="identity" class="icon-button" aria-label="我的身份与设置">⚙</button></header>
     <div class="node-status"><span id="self-dot" class="dot"></span><div><strong id="self-name">正在启动</strong><span id="self-status">连接 Tox 网络…</span></div><span class="p2p">P2P</span></div>
-    <div class="contact-heading"><h2>联系人</h2><button id="add" aria-label="添加联系人" class="icon-button">＋</button></div>
-    <label class="search"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="搜索联系人" aria-label="搜索联系人"></label>
-    <div id="requests"></div><nav id="contacts" aria-label="联系人列表"></nav>
-    <footer class="sidebar-foot"><span class="lock-icon" aria-hidden="true">◇</span><div>Tox 端到端加密<span id="outbox-count">历史保存在此设备</span></div><span class="version">1.2.1</span></footer>
+    <div class="contact-heading"><h2>会话</h2><div class="conversation-actions"><button id="groups-open" type="button" class="quiet">群管理</button><button id="add" aria-label="添加联系人" class="icon-button">＋</button></div></div>
+    <label class="search"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="搜索好友或群聊" aria-label="搜索好友或群聊"></label>
+    <div id="requests"></div><nav id="contacts" aria-label="会话列表"></nav>
+    <footer class="sidebar-foot"><span class="lock-icon" aria-hidden="true">◇</span><div>Tox 端到端加密<span id="outbox-count">历史保存在此设备</span></div><span class="version">1.3.0</span></footer>
   </aside>
   <main class="chat">
-    <header class="chat-header"><button id="back" class="icon-button" aria-label="返回联系人">‹</button><div class="avatar" id="peer-avatar">T</div><div class="peer-heading"><h2 id="peer-name">连接你的人与设备</h2><p id="peer-status">每台设备，一个独立身份</p></div><button id="peer-details" class="quiet" hidden>联系人设置</button><button id="more" type="button" class="android-only" aria-label="更多" hidden>⋮</button></header>
+    <header class="chat-header"><button id="back" class="icon-button" aria-label="返回会话">‹</button><div class="avatar" id="peer-avatar">T</div><div class="peer-heading"><h2 id="peer-name">连接你的人与设备</h2><p id="peer-status">每台设备，一个独立身份</p></div><button id="peer-details" class="quiet" hidden>联系人设置</button><button id="group-details" type="button" class="quiet" hidden>群管理</button><button id="more" type="button" class="android-only" aria-label="更多" hidden>⋮</button></header>
     <div id="chat-menu" class="android-only chat-menu" hidden><button type="button" data-menu="search">搜索聊天记录</button><button type="button" data-menu="select">选择消息</button><button type="button" data-menu="alias">修改备注</button><button type="button" data-menu="info">联系人信息</button><button type="button" data-menu="clear" class="danger">清空聊天记录</button><button type="button" data-menu="remove" class="danger">删除好友</button></div>
     <div id="select-bar" class="android-only select-bar" hidden><button type="button" id="select-cancel" aria-label="取消选择">×</button><strong id="select-count"></strong><button type="button" id="select-copy">复制</button></div>
     <div id="find-bar" class="android-only find-bar" hidden><input id="find" type="search" placeholder="搜索聊天记录" aria-label="搜索聊天记录"><button type="button" id="find-close" aria-label="关闭搜索">×</button></div>
@@ -55,11 +55,25 @@
 <label class="mode-switch"><input id="allow-dsh-files" type="checkbox">允许分析此联系人发送的附件</label>
 </div><label id="model-image-permission" class="mode-switch" hidden><input id="allow-model-images" type="checkbox">允许模型对话处理此联系人发送的图片</label><p class="muted">模型使用和 token 消耗由此设备配置的模型服务承担。</p></div><p class="privacy-note">UDP / TCP 为 Tox 返回的连接类型。不会据此判断具体 IPv4 / IPv6 路径。</p><button type="button" id="remove-peer" class="secondary full danger">删除好友</button></dialog>
 <dialog id="preview-dialog"><div class="dialog-heading"><h2 id="preview-name">图片预览</h2><button type="button" data-close class="icon-button" aria-label="关闭">×</button></div><img id="preview-image" alt="附件图片预览"></dialog>
-<dialog id="delete-dialog" aria-labelledby="delete-title" aria-describedby="delete-text"><h2 id="delete-title"></h2><p id="delete-text"></p><label class="mode-switch" id="delete-files-option"><input id="delete-files" type="checkbox" checked>同时删除附件记录和应用内的文件</label><div class="dialog-actions"><button type="button" data-close class="secondary">取消</button><button type="button" id="delete-confirm" class="secondary danger">删除</button></div></dialog>
+<dialog id="delete-dialog" aria-labelledby="delete-title" aria-describedby="delete-text"><h2 id="delete-title"></h2><p id="delete-text"></p><label class="mode-switch" id="delete-files-option"><input id="delete-files" type="checkbox" checked>同时删除附件记录和应用内的文件</label><p id="delete-error" class="form-error" role="alert"></p><div class="dialog-actions"><button type="button" data-close class="secondary">取消</button><button type="button" id="delete-confirm" class="secondary danger">删除</button></div></dialog>
 <dialog id="sheet" class="sheet" aria-label="消息操作"></dialog>
 <dialog id="text-dialog" class="sheet" aria-label="选择文字"><div id="text-body"></div><div class="dialog-actions"><button type="button" id="text-copy" class="secondary">复制全部</button><button type="button" data-close class="secondary">关闭</button></div></dialog>
 <dialog id="alias-dialog" aria-labelledby="alias-title"><form id="alias-form"><h2 id="alias-title">修改备注</h2><p id="alias-original"></p><label for="alias-input">备注名称（留空则显示对方昵称）</label><input id="alias-input" maxlength="60" autocomplete="off"><div class="dialog-actions"><button type="button" data-close class="secondary">取消</button><button type="submit" class="primary">保存</button></div></form></dialog>
 <dialog id="remove-dialog" aria-labelledby="remove-title" aria-describedby="remove-text"><h2 id="remove-title">删除好友？</h2><p id="remove-text"></p><label class="mode-switch" id="remove-files-option"><input type="checkbox" id="remove-files">同时删除从此好友接收的文件</label><div class="dialog-actions"><button type="button" data-close class="secondary">取消</button><button type="button" id="remove-confirm" class="secondary danger">删除好友</button></div></dialog>
 <dialog id="scan-dialog" aria-labelledby="scan-title"><h2 id="scan-title">扫描二维码</h2><video id="scan-video" autoplay muted playsinline></video><p id="scan-hint" role="status"></p><div class="dialog-actions"><button type="button" data-close class="secondary">取消</button></div></dialog>
-<input type="file" id="file-picker" hidden><input type="file" id="qr-picker" accept="image/*" hidden><div id="toast" class="toast" role="status" hidden></div>
+<dialog id="groups-dialog" aria-labelledby="group-management-title">
+  <div class="dialog-heading"><h2 id="group-management-title">群管理</h2><button type="button" data-close class="icon-button" aria-label="关闭群管理">×</button></div>
+  <p id="group-status" class="group-feedback" role="status" hidden></p>
+  <section id="group-invites" class="group-section" aria-label="入群邀请" hidden></section>
+  <div class="group-row"><select id="group-select" aria-label="选择群聊"></select><button id="group-new" type="button" class="primary">新建群</button></div>
+  <form id="group-create" class="group-row" hidden><input id="group-name" maxlength="48" placeholder="群名称" aria-label="群名称" required><button class="secondary">创建</button></form>
+  <div id="group-tools" hidden>
+    <section class="group-section" aria-labelledby="group-members-title"><div class="group-section-heading"><h3 id="group-members-title">在线成员</h3><button id="group-open-chat" type="button" class="quiet">打开会话</button></div><div id="group-members" class="group-members"></div></section>
+    <div class="group-row"><select id="group-friend" aria-label="选择要邀请的好友"></select><button id="group-invite" type="button" class="secondary">邀请好友</button></div>
+    <form id="group-rename" class="group-row"><input id="group-title" maxlength="48" placeholder="新群名" aria-label="新群名" required><button class="secondary">修改群名</button></form>
+    <button id="group-leave" type="button" class="secondary danger">退出群聊</button>
+  </div>
+</dialog>
+<dialog id="group-confirm-dialog" aria-labelledby="group-confirm-title" aria-describedby="group-confirm-text"><h2 id="group-confirm-title"></h2><p id="group-confirm-text"></p><div class="dialog-actions"><button type="button" data-close class="secondary">取消</button><button id="group-confirm" type="button" class="secondary danger"></button></div></dialog>
+<input type="file" id="file-picker" hidden><input type="file" id="group-file" hidden><input type="file" id="qr-picker" accept="image/*" hidden><div id="toast" class="toast" role="status" hidden></div>
 </body></html>

@@ -1,8 +1,8 @@
-# ToChat 1.2.1
+# ToChat 1.3.0
 
 **P2P chat for people, devices and personal AI.**
 
-按 [分享方案](https://chatgpt.com/share/6abc623a-4dec-83ea-8fbc-010fa85de513) 实现的独立 Tox 原生 Windows / Android 应用。当前版本为 1.2.1；Windows 本地和公共 TCP 中继已自动验收，Android APK 已构建，跨端真机网络矩阵待验收。
+按 [分享方案](https://chatgpt.com/share/6abc623a-4dec-83ea-8fbc-010fa85de513) 实现的独立 Tox 原生 Windows / Android 应用。
 
 ## 直接运行
 
@@ -10,16 +10,31 @@
 
 双击根目录 `Start-ToChat.cmd`。使用已有 Node 22；便携包则自带 Node。会打开本机聊天界面。终端持续运行即节点在线，关闭终端则离线。
 
-Windows 便携包 `dist/ToChat-1.2.1-windows.zip`，解压后双击其中的 `Start-ToChat.cmd`。无需安装 JDK、Android SDK 或 C/C++ 编译器。
+Windows 安装包 `dist/ToChat-1.3.0-Setup.exe` 安装到当前用户的 `%LOCALAPPDATA%\Programs\ToChat\app-1.3.0`，在开始菜单创建快捷方式。安装目录使用独立身份，已有本地服务的电脑请继续使用原服务。安装器不会覆盖开发目录的数据，也不会接管已运行的服务。
+
+Windows 便携包 `dist/ToChat-1.3.0-windows.zip`，解压后双击其中的 `Start-ToChat.cmd`。无需安装 JDK、Android SDK 或 C/C++ 编译器。
 
 ### Android
 
-安装 `dist/android/ToChat-1.2.6-debug.apk`（签名 Debug 包，可直接安装，Android 8.0+，ARM64/x86_64）。`release-unsigned.apk` 是未签名发布产物，不能直接安装。
+安装 `dist/android/ToChat-1.3.0-debug.apk`（签名 Debug 包，可直接安装，Android 8.0+，ARM64/x86_64）。`release-unsigned.apk` 是未签名发布产物，不能直接安装。
+
+### 会话和群管理
+
+在线群成员发送的群文件会自动保存到应用，接收完成后在群聊中显示附件卡片，可保存副本。手机长按群消息，或在 Windows 右键点击群聊或私聊消息，可从本机删除。
+
+好友私聊和群聊按最近消息或附件的时间排列在「会话」列表中。打开群聊即可查看记录、发送文本和发送最多 5 MB 的文件。列表上方的「群管理」可以新建群或处理邀请，群聊右上角的「群管理」会打开当前群。群主可改名或移出在线成员。
 
 1. 两端点击“我的身份”，分享二维码或 Tox ID。
 2. 另一端点击“添加联系人”，粘贴 ID，或选择二维码图片读取。
 3. 收到好友请求后主动接受。
 4. 联系人在线后显示 UDP 连接或 TCP 中继；可以聊天和发送文件。
+
+### 文件传输
+
+- 好友传输按时间和字节数更新进度，使用相同文件 ID 和接收端的 `.part` 续传。发送方在 15 秒无进展后发探测包，30 秒仍停滞且对方确认仍在接收时重建任务。重试间隔为 2、5、10、20、30 秒。主动取消不自动重发。
+- 群文件按发送时在线的成员分别传输。全员支持 V2 时，每帧最多 480 字节文件内容，按回执调整在途分片数，校验 SHA-256 后保存。未完成文件的 `.part.map` 记录已收到的分片。成员断线或两端重启后继续补传，连续 10 分钟没有进展会结束本次尝试，可在附件卡片重试。旧版成员未响应版本探测时回退到原广播协议，旧协议没有分片续传。
+- 附件卡片显示近期速度、估计剩余时间及连接方式。群发送进度为各成员已确认字节数的平均值。连接诊断包括传输事件，不记录文件内容。
+- `node tests/file-transfer-e2e.js` 测好友连接与重启续传，`node tests/group-transfer-e2e.js` 测群文件速度和缺片恢复。使用随机文件、独立身份和临时目录。
 
 ### 连接诊断与自定义节点
 

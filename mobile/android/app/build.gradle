@@ -7,8 +7,8 @@ android {
         applicationId 'org.tochat.app'
         minSdk 26
         targetSdk 35
-        versionCode 12
-        versionName '1.2.7'
+        versionCode 19
+        versionName '1.3.0'
         ndk { abiFilters 'arm64-v8a', 'x86_64' }
         externalNativeBuild { cmake { arguments '-DCMAKE_BUILD_TYPE=Release'; cppFlags '-std=c++17' } }
     }
